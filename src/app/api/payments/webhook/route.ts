@@ -8,6 +8,7 @@ import {
 } from "@/lib/payments/aba-payway";
 import { normalizeAbaProviderTransactionId } from "@/lib/payments/aba-apv";
 import { createConfiguredPaymentProvider } from "@/lib/payments/payment-provider";
+import { resolveSubscriberId } from "@/lib/payments/subscriber";
 
 export const runtime = "nodejs";
 
@@ -216,14 +217,16 @@ async function handleAbaWebhook(request: NextRequest) {
       // Award fan points on successful donation
       const { data: paymentData } = await supabase
         .from("payment_transactions")
-        .select("creator_id, donor_name, amount, currency, payment_provider")
+        .select("creator_id, donor_name, amount, currency, provider")
         .eq("id", payment.id)
         .single();
 
       if (paymentData?.creator_id) {
-        const subscriberId = paymentData.donor_name
-          ? await resolveSubscriberId(supabase, paymentData.donor_name)
-          : null;
+        const subscriberId = await resolveSubscriberId(
+          supabase,
+          paymentData.donor_name,
+          paymentData.creator_id,
+        );
 
         if (subscriberId) {
           const amountKhr = paymentData.currency === "KHR" ? paymentData.amount : 0;
@@ -296,16 +299,3 @@ function parseAbaDate(value: string | null) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-async function resolveSubscriberId(
-  supabase: ReturnType<typeof createAdminClient>,
-  donorName: string,
-): Promise<string | null> {
-  // Try to find subscriber by display name or username
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("id")
-    .or(`display_name.ilike.${donorName},username.ilike.${donorName}`)
-    .maybeSingle();
-
-  return profile?.id ?? null;
-}

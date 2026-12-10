@@ -1307,13 +1307,22 @@ export default function AlertsOverlayPage({
                 // broken on screen while working correctly in the spoken text.
                 whiteSpace: "pre-line",
               }}
-              dangerouslySetInnerHTML={{
-                __html: highlightText(
-                  parseTemplate(message_template, currentAlert),
-                  font_color,
-                ),
-              }}
-            />
+            >
+              {highlightText(
+                parseTemplate(message_template, currentAlert),
+              ).map((part, index) => (
+                <span
+                  key={index}
+                  style={
+                    part.highlighted
+                      ? { color: font_color, fontWeight: 800 }
+                      : undefined
+                  }
+                >
+                  {part.text}
+                </span>
+              ))}
+            </div>
 
             {currentAlert.message && (
               <div

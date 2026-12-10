@@ -4,7 +4,7 @@ import React, { useId } from "react";
 import styles from "./FormField.module.css";
 
 export interface FormFieldProps {
-  label?: string;
+  label?: React.ReactNode;
   required?: boolean;
   error?: string;
   helperText?: string;

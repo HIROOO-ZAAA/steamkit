@@ -1,4 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
+import { allowPaymentRequest } from "@/lib/payments/rate-limit";
 import {
   requireBillingAdmin,
   auditLog,
@@ -36,23 +37,29 @@ const MAX_NAME_LENGTH = 40;
  */
 async function checkRateLimit(
   supabase: ReturnType<typeof createAdminClient>,
+  request: Request,
   userId: string,
-  action: string
-): Promise<{ allowed: boolean; retryAfter?: number }> {
+  action: string,
+): Promise<Response | null> {
   try {
-    const { data, error } = await supabase.rpc("streamkit_allow_payment_request", {
-      p_user_id: userId,
-      p_request_type: action,
-    });
-
-    if (error) {
-      console.warn("Rate limit check failed:", error);
-      return { allowed: true }; // Fail open for rate limiting
+    const allowed = await allowPaymentRequest(
+      supabase,
+      request,
+      `admin-billing:${userId}:${action}`,
+      10,
+      60,
+    );
+    if (!allowed) {
+      return json(
+        { error: "Rate limit exceeded. Please try again later." },
+        429,
+        { "Retry-After": "60" },
+      );
     }
-
-    return data as { allowed: boolean; retryAfter?: number };
-  } catch {
-    return { allowed: true };
+    return null;
+  } catch (error) {
+    console.error("Admin billing rate-limit check failed:", error);
+    return json({ error: "Rate limiting is temporarily unavailable. Please retry." }, 503);
   }
 }
 
@@ -201,14 +208,8 @@ export async function POST(request: Request) {
     const supabase = createAdminClient();
 
     // Rate limiting for tier creation
-    const rateLimit = await checkRateLimit(supabase, auth.userId, "tier_create");
-    if (!rateLimit.allowed) {
-      return json(
-        { error: "Rate limit exceeded. Please try again later." },
-        429,
-        rateLimit.retryAfter ? { "Retry-After": String(rateLimit.retryAfter) } : {}
-      );
-    }
+    const rateLimitResponse = await checkRateLimit(supabase, request, auth.userId, "tier_create");
+    if (rateLimitResponse) return rateLimitResponse;
 
     // Verify creator exists
     const { data: creator } = await supabase
@@ -323,14 +324,8 @@ export async function PATCH(request: Request) {
     const supabase = createAdminClient();
 
     // Rate limiting for tier updates
-    const rateLimit = await checkRateLimit(supabase, auth.userId, "tier_update");
-    if (!rateLimit.allowed) {
-      return json(
-        { error: "Rate limit exceeded. Please try again later." },
-        429,
-        rateLimit.retryAfter ? { "Retry-After": String(rateLimit.retryAfter) } : {}
-      );
-    }
+    const rateLimitResponse = await checkRateLimit(supabase, request, auth.userId, "tier_update");
+    if (rateLimitResponse) return rateLimitResponse;
 
     // Verify tier belongs to creator
     const { data: existingTier } = await supabase
@@ -401,14 +396,8 @@ export async function DELETE(request: Request) {
     const supabase = createAdminClient();
 
     // Rate limiting for tier deletion
-    const rateLimit = await checkRateLimit(supabase, auth.userId, "tier_delete");
-    if (!rateLimit.allowed) {
-      return json(
-        { error: "Rate limit exceeded. Please try again later." },
-        429,
-        rateLimit.retryAfter ? { "Retry-After": String(rateLimit.retryAfter) } : {}
-      );
-    }
+    const rateLimitResponse = await checkRateLimit(supabase, request, auth.userId, "tier_delete");
+    if (rateLimitResponse) return rateLimitResponse;
 
     // Verify tier belongs to creator
     const { data: existingTier } = await supabase

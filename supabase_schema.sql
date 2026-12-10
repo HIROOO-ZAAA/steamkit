@@ -107,6 +107,9 @@ create table if not exists public.subathons (
   remaining_seconds integer default 14400 not null, -- 4 hours default
   minutes_per_dollar numeric(5, 2) default 1.00 not null,
   is_paused boolean default true not null,
+  ends_at timestamp with time zone,
+  constraint subathons_remaining_seconds_nonnegative check (remaining_seconds >= 0),
+  constraint subathons_minutes_per_dollar_positive check (minutes_per_dollar > 0),
   created_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
 
@@ -172,6 +175,69 @@ create table if not exists public.tips (
 );
 
 -- 14. Enable RLS on all tables
+-- 15. Subscriptions Table and RLS Policies (migrations 008-010)
+-- This table tracks recurring subscription state for creators and their subscribers.
+-- Added by migrations 20261111000008_subscriptions.sql
+--
+-- Columns:
+--   id uuid primary key
+--   user_id uuid references auth.users NOT NULL (the subscriber)
+--   creator_id uuid references auth.users NOT NULL (the creator)
+--   tier_id uuid references streamkit_subscription_tiers(id)
+--   status text check (status in ('active', 'trialing', 'past_due', 'cancelled', 'expired'))
+--   current_period_start timestamptz
+--   current_period_end timestamptz
+--   provider_subscription_id text unique -- external provider ID (Stripe/Bakong)
+--   cancel_at_period_end boolean
+--   created_at timestamptz default now()
+--   updated_at timestamptz default now()
+--
+-- RLS Policies (migration 008-010):
+--   - Creators can view subscriptions for their tier
+--   - Subscribers can view their own subscription
+--   - Service_role has full access
+--
+-- Row-level security constraints:
+--   - No user may subscribe to themselves (user_id <> creator_id)
+--   - One active subscription per (creator_id, user_id) pair
+--
+-- The schema below is a static reference that captures the structure
+-- from migrations 008-010. Run those migrations to apply the real tables.
+create table if not exists public.subscriptions (
+  id uuid not null default gen_random_uuid() primary key,
+  user_id uuid not null references auth.users on delete cascade,
+  creator_id uuid not null references auth.users on delete cascade,
+  tier_id uuid references public.streamkit_subscription_tiers(id),
+  status text not null check (status in ('active', 'trialing', 'past_due', 'cancelled', 'expired')),
+  current_period_start timestamptz not null default now(),
+  current_period_end timestamptz not null default now() + interval '30 days',
+  provider_subscription_id text unique,
+  cancel_at_period_end boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.subscriptions enable row level security;
+
+-- RLS policies for subscriptions (from migration 008-010)
+-- These policies must be created separately via the Supabase dashboard or SQL
+create policy "subscriptions_creator_view" on public.subscriptions for select to authenticated
+using (exists (select 1 from public.streamkit_subscription_tiers t where t.id = subscriptions.tier_id and t.creator_id = auth.uid()));
+
+create policy "subscriptions_user_own" on public.subscriptions for select, update to authenticated
+using (auth.uid() = user_id)
+with check (auth.uid() = user_id);
+
+create policy "subscriptions_service_role" on public.subscriptions for all to service_role
+using (true)
+with check (true);
+
+comment on table public.subscriptions is
+  'Creator-subscriber subscription management. One active subscription per (creator_id, user_id). '
+  'States: active, trialing, past_due, cancelled, expired. '
+  'Refer to migrations 20261111000008_subscriptions.sql for the full lifecycle.';
+
+-- 16. Update existing RLS policies reference
 alter table public.profiles enable row level security;
 alter table public.streamkit_overlay_credentials enable row level security;
 alter table public.payment_transactions enable row level security;
@@ -195,8 +261,10 @@ create table if not exists public.payment_request_limits (
   window_started_at timestamp with time zone not null,
   hit_count integer not null check (hit_count > 0)
 );
+create index if not exists payment_request_limits_window_started_at_idx
+  on public.payment_request_limits (window_started_at);
 alter table public.payment_request_limits enable row level security;
-revoke all on table public.payment_request_limits from anon, authenticated;
+revoke all on table public.payment_request_limits from public, anon, authenticated;
 grant all on table public.payment_request_limits to service_role;
 create or replace function public.streamkit_allow_payment_request(
   p_fingerprint text,
@@ -214,6 +282,15 @@ begin
   if p_limit < 1 or p_window_seconds < 1 then
     raise exception 'Invalid rate limit';
   end if;
+  delete from public.payment_request_limits as stale
+  where stale.fingerprint in (
+    select expired.fingerprint
+    from public.payment_request_limits as expired
+    where expired.window_started_at < now() - interval '24 hours'
+    order by expired.window_started_at
+    limit 200
+    for update skip locked
+  );
   insert into public.payment_request_limits (fingerprint, window_started_at, hit_count)
   values (p_fingerprint, timezone('utc'::text, now()), 1)
   on conflict (fingerprint) do update
@@ -294,10 +371,19 @@ create policy "Raffle entries viewable by all" on public.raffle_entries for sele
 drop policy if exists "Anyone insert raffle entries" on public.raffle_entries;
 create policy "Anyone insert raffle entries" on public.raffle_entries for insert with check (true);
 
+revoke all on table public.subathons from anon, authenticated;
+grant select on table public.subathons to anon, authenticated;
+grant all on table public.subathons to service_role;
 drop policy if exists "Subathons viewable by all" on public.subathons;
-create policy "Subathons viewable by all" on public.subathons for select using (true);
+drop policy if exists "Subathons public read" on public.subathons;
+create policy "Subathons public read"
+  on public.subathons for select to anon, authenticated using (true);
 drop policy if exists "Users manage subathons" on public.subathons;
-create policy "Users manage subathons" on public.subathons for all using (auth.uid() = user_id);
+drop policy if exists "Users manage own subathon" on public.subathons;
+create policy "Users manage own subathon"
+  on public.subathons for all to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
 
 drop policy if exists "Telegram connections owner only" on public.telegram_connections;
 create policy "Telegram connections owner only" on public.telegram_connections for all using (auth.uid() = user_id);
@@ -662,7 +748,7 @@ grant select on table public.profiles to anon, authenticated, service_role;
 -- tip_settings: required by dashboard code running as the signed-in user.
 -- RLS still decides WHICH rows; this grants the table itself.
 grant select on table public.tip_settings to anon, authenticated, service_role;
-grant select, insert, update on table public.tip_settings to authenticated, service_role.
+grant select, insert, update on table public.tip_settings to authenticated, service_role;
 
 
 -- tips: required by dashboard code running as the signed-in user.
@@ -721,11 +807,18 @@ grant all on table public.payment_webhooks to service_role;
 create table if not exists public.telegram_devices (
   id uuid primary key default gen_random_uuid(),
   creator_id uuid not null references public.profiles(id) on delete cascade,
-  device_name text not null,
-  device_id text not null,
-  public_key text not null,
-  created_at timestamptz default now(),
-  unique (creator_id, device_id)
+  telegram_user_id text,
+  telegram_username text,
+  telegram_chat_id text,
+  device_name text not null default 'Telegram Device',
+  status text not null default 'pending'
+    check (status in ('pending', 'active', 'revoked')),
+  link_token_hash text,
+  token_expires_at timestamptz,
+  linked_at timestamptz,
+  last_seen_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
 alter table public.telegram_devices enable row level security;
@@ -740,10 +833,11 @@ create policy "Creators manage own telegram devices"
 -- Telegram device events (from 20261001160000_telegram_device_linking.sql)
 create table if not exists public.telegram_device_events (
   id uuid primary key default gen_random_uuid(),
-  device_id uuid not null references public.telegram_devices(id) on delete cascade,
+  device_id uuid references public.telegram_devices(id) on delete cascade,
   event_type text not null,
-  payload jsonb,
-  created_at timestamptz default now()
+  telegram_user_id text,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
 );
 
 alter table public.telegram_device_events enable row level security;
@@ -763,13 +857,20 @@ create policy "Creators view own device events"
 create table if not exists public.telegram_groups (
   id uuid primary key default gen_random_uuid(),
   creator_id uuid not null references public.profiles(id) on delete cascade,
-  chat_id text not null,
-  chat_title text,
-  bot_username text not null,
-  agent_token_hash text not null,
-  is_active boolean not null default true,
-  created_at timestamptz default now(),
-  unique (creator_id, chat_id)
+  telegram_chat_id text,
+  telegram_chat_title text,
+  telegram_chat_type text check (telegram_chat_type in ('group', 'supergroup')),
+  linked_by_telegram_user_id text,
+  linked_by_telegram_username text,
+  group_name text not null default 'Telegram Group',
+  status text not null default 'pending'
+    check (status in ('pending', 'active', 'revoked')),
+  link_token_hash text,
+  token_expires_at timestamptz,
+  linked_at timestamptz,
+  last_seen_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
 );
 
 alter table public.telegram_groups enable row level security;
@@ -784,10 +885,11 @@ create policy "Creators manage own telegram groups"
 -- Telegram group events (from 20261001180000_telegram_group_linking.sql)
 create table if not exists public.telegram_group_events (
   id uuid primary key default gen_random_uuid(),
-  group_id uuid not null references public.telegram_groups(id) on delete cascade,
+  group_id uuid references public.telegram_groups(id) on delete cascade,
   event_type text not null,
-  payload jsonb,
-  created_at timestamptz default now()
+  telegram_user_id text,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
 );
 
 alter table public.telegram_group_events enable row level security;
@@ -807,40 +909,59 @@ create policy "Creators view own group events"
 create table if not exists public.telegram_local_agents (
   id uuid primary key default gen_random_uuid(),
   creator_id uuid not null references public.profiles(id) on delete cascade,
-  agent_token_hash text not null unique,
+  token_hash text not null unique check (token_hash ~ '^[a-f0-9]{64}$'),
   telegram_chat_id text not null,
   payway_bot_username text not null,
-  sender_user_id text,
-  created_at timestamptz default now()
+  expected_sender_user_id text,
+  last_seen_at timestamptz,
+  created_at timestamptz not null default now(),
+  revoked_at timestamptz
 );
 
 alter table public.telegram_local_agents enable row level security;
 revoke all on table public.telegram_local_agents from anon, authenticated;
-grant all on table public.telegram_local_agents to authenticated, service_role;
+grant select (
+  id, creator_id, telegram_chat_id, payway_bot_username,
+  last_seen_at, created_at, revoked_at
+) on public.telegram_local_agents to authenticated;
+grant all on table public.telegram_local_agents to service_role;
 
 drop policy if exists "Creators manage own local agents" on public.telegram_local_agents;
-create policy "Creators manage own local agents"
-  on public.telegram_local_agents for all to authenticated
+drop policy if exists "Creators view own Telegram local agent" on public.telegram_local_agents;
+create policy "Creators view own Telegram local agent"
+  on public.telegram_local_agents for select to authenticated
   using (auth.uid() = creator_id);
 
 -- Telegram ABA notifications (from 20261001200000_telegram_local_listener.sql)
 create table if not exists public.telegram_aba_notifications (
   id uuid primary key default gen_random_uuid(),
-  agent_id uuid not null references public.telegram_local_agents(id) on delete cascade,
-  telegram_message_id text not null,
-  parsed_tip jsonb,
-  recorded_at timestamptz default now()
+  creator_id uuid not null references public.profiles(id) on delete cascade,
+  telegram_chat_id text not null,
+  telegram_chat_title text,
+  telegram_message_id bigint not null,
+  sender_user_id text not null,
+  sender_username text not null,
+  message_text text not null check (char_length(message_text) <= 4000),
+  telegram_sent_at timestamptz,
+  received_at timestamptz not null default now(),
+  unique (telegram_chat_id, telegram_message_id)
 );
 
 alter table public.telegram_aba_notifications enable row level security;
 revoke all on table public.telegram_aba_notifications from anon, authenticated;
+grant select on public.telegram_aba_notifications to authenticated;
 grant all on table public.telegram_aba_notifications to service_role;
+
+drop policy if exists "Creators view own Telegram ABA notifications" on public.telegram_aba_notifications;
+create policy "Creators view own Telegram ABA notifications"
+  on public.telegram_aba_notifications for select to authenticated
+  using (auth.uid() = creator_id);
 
 -- Voice clones (from 20261017000000_voice_clones_table.sql + 20261017000002_voice_clones_owner_id.sql)
 create table if not exists public.voice_clones (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null references public.profiles(id) on delete cascade,
-  name text not null,
+  label text not null,
   voicestudio_voice_id text,
   consent_at timestamptz,
   provider text not null default 'voicestudio',
@@ -859,10 +980,13 @@ create policy "Owners manage own voice clones"
 -- Login sessions (from 20261017000001_auth_login_sessions.sql)
 create table if not exists public.login_sessions (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  logged_in_at timestamptz not null default timezone('utc'::text, now()),
+  logged_out_at timestamptz,
   ip_address inet,
   user_agent text,
-  created_at timestamptz default now()
+  device text,
+  provider text
 );
 
 alter table public.login_sessions enable row level security;
@@ -881,18 +1005,21 @@ create table if not exists public.profile_share_codes (
   user_id uuid not null references public.profiles(id) on delete cascade,
   code text not null unique,
   sections text[] not null,
-  expires_at timestamptz not null,
+  payload jsonb not null,
+  expires_at timestamptz not null default (timezone('utc'::text, now()) + interval '30 days'),
   created_at timestamptz default now()
 );
 
 alter table public.profile_share_codes enable row level security;
-revoke all on table public.profile_share_codes from anon, authenticated;
-grant all on table public.profile_share_codes to authenticated, service_role;
+revoke all on table public.profile_share_codes from public, anon, authenticated;
+grant all on table public.profile_share_codes to service_role;
 
 drop policy if exists "Users manage own share codes" on public.profile_share_codes;
+drop policy if exists "Creators manage own share codes" on public.profile_share_codes;
 create policy "Users manage own share codes"
   on public.profile_share_codes for all to authenticated
-  using (auth.uid() = user_id);
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
 
 -- Payment merchant credentials (from 20261019000001_payments_merchant_credentials.sql)
 create table if not exists public.payment_merchant_credentials (
@@ -916,33 +1043,13 @@ grant all on table public.payment_merchant_credentials to service_role;
 -- Alert tiers (from 20261019000007_alerts_tiers.sql)
 create table if not exists public.alert_tiers (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
   name text not null,
-  min_amount numeric not null,
-  max_amount numeric,
-  currency text not null,
-  message_template text,
-  sound_url text,
-  animation_type text,
-  duration_seconds integer,
-  tts_enabled boolean,
-  tts_volume integer,
-  layout text,
-  image_url text,
-  image_scale integer,
-  show_donor_profile boolean,
-  text_color text,
-  bg_color text,
-  enable_card boolean,
-  font_family text,
-  font_size integer,
-  font_weight text,
-  alert_animation text,
-  text_animation text,
-  text_delay integer,
-  donor_avatar text,
-  created_at timestamptz default now(),
-  updated_at timestamptz default now()
+  min_amount_usd numeric(12,2) not null default 1.00 check (min_amount_usd >= 0),
+  min_amount_khr numeric(12,2) not null default 4000 check (min_amount_khr >= 0),
+  sort_order integer not null default 0,
+  created_at timestamp with time zone not null default timezone('utc'::text, now()),
+  unique (user_id, name)
 );
 
 alter table public.alert_tiers enable row level security;
@@ -956,13 +1063,10 @@ create policy "Users manage own alert tiers"
 
 -- Alert voice intro (from 20261019000007_alerts_tiers.sql)
 create table if not exists public.alert_voice_intro (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.profiles(id) on delete cascade,
+  user_id uuid primary key references auth.users(id) on delete cascade,
   enabled boolean not null default false,
   template text not null default '{name} sent a voice message',
-  created_at timestamptz default now(),
-  updated_at timestamptz default now(),
-  unique (user_id)
+  updated_at timestamp with time zone not null default timezone('utc'::text, now())
 );
 
 alter table public.alert_voice_intro enable row level security;
@@ -976,26 +1080,19 @@ create policy "Users manage own voice intro"
 
 -- Spin wheel spins (from 20261015000002_draws_server_authoritative.sql)
 create table if not exists public.spin_wheel_spins (
-  id uuid primary key default gen_random_uuid(),
-  wheel_id uuid not null references public.spin_wheels(id) on delete cascade,
-  winner_segment_id uuid,
-  winner_segment_label text,
-  winner_segment_probability numeric,
-  created_at timestamptz default now()
+  id uuid default gen_random_uuid() primary key,
+  user_id uuid references auth.users(id) on delete cascade not null,
+  tip_id uuid references public.tips(id) on delete set null,
+  slice_index integer not null,
+  slice_label text,
+  created_at timestamptz not null default timezone('utc'::text, now())
 );
 
 alter table public.spin_wheel_spins enable row level security;
 revoke all on table public.spin_wheel_spins from anon, authenticated;
-grant all on table public.spin_wheel_spins to authenticated, service_role;
+grant all on table public.spin_wheel_spins to service_role;
 
 drop policy if exists "Users view own spin wheel spins" on public.spin_wheel_spins;
-create policy "Users view own spin wheel spins"
-  on public.spin_wheel_spins for select to authenticated
-  using (exists (
-    select 1 from public.spin_wheels w
-    where w.id = spin_wheel_spins.wheel_id
-    and w.user_id = auth.uid()
-  ));
 
 -- Alert overlay claims (from 20261021000001_alert_overlay_claims.sql)
 create table if not exists public.alert_overlay_claims (
@@ -1449,74 +1546,488 @@ $function$;
 revoke all on function public.streamkit_record_parsed_aba_tip(text, text, text, text, text, text, text, timestamptz, text, numeric, text, text) from public;
 grant execute on function public.streamkit_record_parsed_aba_tip(text, text, text, text, text, text, text, timestamptz, text, numeric, text, text) to service_role;
 
--- streamkit_create_share_code (from 20261018000000_profiles_share_codes.sql)
--- ALIGNED WITH LIVE: uses ON CONFLICT (code) matching live unique constraint on profile_share_codes.code
-create or replace function public.streamkit_create_share_code(
-  p_sections text[]
-) returns table (code text, expires_at timestamptz)
+-- Sections a code may carry. Single source of truth for create + import.
+create or replace function public.streamkit_share_sections()
+returns text[]
+language sql
+stable
+set search_path = ''
+as $$
+  select array['alerts', 'goals', 'tips', 'spin', 'subathon']::text[];
+$$;
+
+-- Snapshots the caller's configuration and returns a fresh code.
+create or replace function public.streamkit_create_share_code(p_sections text[])
+returns text
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare
+  v_user uuid := auth.uid();
+  v_allowed text[] := public.streamkit_share_sections();
+  v_sections text[];
+  v_payload jsonb := '{}'::jsonb;
   v_code text;
-  v_user_id uuid;
+  v_seed text;
 begin
-  select auth.uid() into v_user_id;
-  if v_user_id is null then
+  if v_user is null then
     raise exception 'Not authenticated';
   end if;
 
-  v_code := upper(encode(gen_random_bytes(6), 'hex'));
+  select coalesce(array_agg(s order by s), '{}'::text[])
+  into v_sections
+  from (select distinct unnest(coalesce(p_sections, '{}'::text[]))) s
+  where s = any (v_allowed);
 
-  insert into public.profile_share_codes (user_id, code, sections, expires_at)
-  values (v_user_id, v_code, p_sections, now() + interval '7 days')
-  on conflict (code) do update set
-    user_id = excluded.user_id,
-    sections = excluded.sections,
-    expires_at = excluded.expires_at,
-    created_at = now();
+  if coalesce(array_length(v_sections, 1), 0) = 0 then
+    raise exception 'No valid sections requested';
+  end if;
 
-  return query select v_code, now() + interval '7 days';
+  -- to_jsonb(row) minus identity columns keeps the snapshot stable as columns are added.
+  if 'alerts' = any (v_sections) then
+    v_payload := v_payload || jsonb_build_object('alerts', jsonb_build_object(
+      'settings', coalesce((
+        select jsonb_agg(
+          (to_jsonb(s) - 'id' - 'user_id' - 'created_at' - 'tier_id')
+          || jsonb_build_object('tier_name', t.name)
+        )
+        from public.alert_settings s
+        left join public.alert_tiers t on t.id = s.tier_id
+        where s.user_id = v_user
+      ), '[]'::jsonb),
+      'tiers', coalesce((
+        select jsonb_agg(to_jsonb(t) - 'id' - 'user_id' - 'created_at')
+        from public.alert_tiers t where t.user_id = v_user
+      ), '[]'::jsonb)
+    ));
+  end if;
+
+  if 'goals' = any (v_sections) then
+    v_payload := v_payload || jsonb_build_object('goals', coalesce(
+      (select jsonb_agg(to_jsonb(g) - 'id' - 'user_id' - 'created_at')
+       from public.donation_goals g where g.user_id = v_user), '[]'::jsonb));
+  end if;
+
+  if 'tips' = any (v_sections) then
+    v_payload := v_payload || jsonb_build_object('tips', coalesce(
+      (select jsonb_agg(to_jsonb(s) - 'id' - 'user_id' - 'created_at')
+       from public.tip_settings s where s.user_id = v_user), '[]'::jsonb));
+  end if;
+
+  if 'spin' = any (v_sections) then
+    v_payload := v_payload || jsonb_build_object('spin', coalesce(
+      (select jsonb_agg(to_jsonb(w) - 'id' - 'user_id' - 'created_at')
+       from public.spin_wheels w where w.user_id = v_user), '[]'::jsonb));
+  end if;
+
+  if 'subathon' = any (v_sections) then
+    v_payload := v_payload || jsonb_build_object('subathon', coalesce(
+      (select jsonb_agg(to_jsonb(b) - 'id' - 'user_id' - 'created_at')
+       from public.subathons b where b.user_id = v_user), '[]'::jsonb));
+  end if;
+
+  if not exists (
+    select 1
+    from jsonb_each(v_payload) as section(key, value)
+    where (key = 'alerts' and (
+        coalesce(jsonb_array_length(value -> 'settings'), 0) > 0
+        or coalesce(jsonb_array_length(value -> 'tiers'), 0) > 0
+      ))
+      or (key <> 'alerts' and value <> '[]'::jsonb)
+  ) then
+    raise exception 'Nothing to share yet — configure a section first';
+  end if;
+
+  for i in 1 .. 5 loop
+    v_seed := encode(extensions.gen_random_bytes(8), 'hex');
+    v_code := 'SK-'
+      || upper(substr(v_seed, 1, 4)) || '-'
+      || upper(substr(v_seed, 5, 4)) || '-'
+      || upper(substr(v_seed, 9, 4));
+
+    insert into public.profile_share_codes (code, user_id, sections, payload)
+    values (v_code, v_user, v_sections, v_payload)
+    on conflict (code) do nothing;
+
+    if found then
+      return v_code;
+    end if;
+  end loop;
+
+  raise exception 'Could not allocate a unique share code';
 end;
-$function$;
+$$;
 
 revoke all on function public.streamkit_create_share_code(text[]) from public;
 grant execute on function public.streamkit_create_share_code(text[]) to authenticated;
 
--- streamkit_import_share_code (from 20261018000000_profiles_share_codes.sql)
+-- Copies the requested sections from a code into the caller's own settings.
 create or replace function public.streamkit_import_share_code(
   p_code text,
   p_sections text[]
-) returns table (imported boolean, message text)
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_allowed text[] := public.streamkit_share_sections();
+  v_available text[];
+  v_sections text[];
+  v_payload jsonb;
+  v_alert_settings jsonb;
+  v_alert_tiers jsonb;
+  v_applied text[] := '{}'::text[];
+  v_count integer;
+begin
+  if v_user is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select s.payload, s.sections
+  into v_payload, v_available
+  from public.profile_share_codes s
+  where upper(trim(s.code)) = upper(trim(p_code))
+    and s.expires_at > timezone('utc'::text, now())
+  limit 1;
+
+  if v_payload is null then
+    raise exception 'Share code is invalid or expired';
+  end if;
+
+  -- Accept the earlier array-only alert snapshot while writing the current
+  -- tier-aware shape for all newly generated codes.
+  if jsonb_typeof(v_payload -> 'alerts') = 'array' then
+    v_alert_settings := v_payload -> 'alerts';
+    v_alert_tiers := '[]'::jsonb;
+  else
+    v_alert_settings := coalesce(v_payload #> '{alerts,settings}', '[]'::jsonb);
+    v_alert_tiers := coalesce(v_payload #> '{alerts,tiers}', '[]'::jsonb);
+  end if;
+
+  select coalesce(array_agg(x order by x), '{}'::text[])
+  into v_sections
+  from unnest(coalesce(p_sections, '{}'::text[])) x
+  where x = any (v_allowed)
+    and x = any (v_available);
+
+  if coalesce(array_length(v_sections, 1), 0) = 0 then
+    raise exception 'Nothing selected to import';
+  end if;
+
+  if 'alerts' = any (v_sections) then
+    select coalesce(jsonb_array_length(v_alert_settings), 0)
+      + coalesce(jsonb_array_length(v_alert_tiers), 0)
+    into v_count;
+    if v_count > 0 then
+      delete from public.alert_settings where user_id = v_user;
+      delete from public.alert_tiers where user_id = v_user;
+
+      insert into public.alert_tiers
+      select (jsonb_populate_record(
+        null::public.alert_tiers,
+        r.row_data || jsonb_build_object(
+          'id', gen_random_uuid(), 'user_id', v_user, 'created_at', now()
+        )
+      )).*
+      from jsonb_array_elements(v_alert_tiers) as r(row_data);
+
+      insert into public.alert_settings
+      select (jsonb_populate_record(
+        null::public.alert_settings,
+        (r.row_data - 'tier_name') || jsonb_build_object(
+          'id', gen_random_uuid(),
+          'user_id', v_user,
+          'created_at', now(),
+          'tier_id', case
+            when nullif(r.row_data ->> 'tier_name', '') is null then null
+            else (
+              select t.id from public.alert_tiers t
+              where t.user_id = v_user and t.name = r.row_data ->> 'tier_name'
+            )
+          end
+        )
+      )).*
+      from jsonb_array_elements(v_alert_settings) as r(row_data);
+      v_applied := array_append(v_applied, 'alerts');
+    end if;
+  end if;
+
+  if 'goals' = any (v_sections) then
+    select coalesce(jsonb_array_length(v_payload -> 'goals'), 0) into v_count;
+    if v_count > 0 then
+      delete from public.donation_goals where user_id = v_user;
+      insert into public.donation_goals
+      select (jsonb_populate_record(
+        null::public.donation_goals,
+        r.row_data || jsonb_build_object('id', gen_random_uuid(), 'user_id', v_user, 'created_at', now())
+      )).*
+      from jsonb_array_elements(v_payload -> 'goals') as r(row_data);
+      v_applied := array_append(v_applied, 'goals');
+    end if;
+  end if;
+
+  if 'tips' = any (v_sections) then
+    select coalesce(jsonb_array_length(v_payload -> 'tips'), 0) into v_count;
+    if v_count > 0 then
+      delete from public.tip_settings where user_id = v_user;
+      insert into public.tip_settings
+      select (jsonb_populate_record(
+        null::public.tip_settings,
+        r.row_data || jsonb_build_object('id', gen_random_uuid(), 'user_id', v_user, 'created_at', now())
+      )).*
+      from jsonb_array_elements(v_payload -> 'tips') as r(row_data);
+      v_applied := array_append(v_applied, 'tips');
+    end if;
+  end if;
+
+  if 'spin' = any (v_sections) then
+    select coalesce(jsonb_array_length(v_payload -> 'spin'), 0) into v_count;
+    if v_count > 0 then
+      delete from public.spin_wheels where user_id = v_user;
+      insert into public.spin_wheels
+      select (jsonb_populate_record(
+        null::public.spin_wheels,
+        r.row_data || jsonb_build_object('id', gen_random_uuid(), 'user_id', v_user, 'created_at', now())
+      )).*
+      from jsonb_array_elements(v_payload -> 'spin') as r(row_data);
+      v_applied := array_append(v_applied, 'spin');
+    end if;
+  end if;
+
+  if 'subathon' = any (v_sections) then
+    select coalesce(jsonb_array_length(v_payload -> 'subathon'), 0) into v_count;
+    if v_count > 0 then
+      delete from public.subathons where user_id = v_user;
+      insert into public.subathons
+      select (jsonb_populate_record(
+        null::public.subathons,
+        r.row_data || jsonb_build_object('id', gen_random_uuid(), 'user_id', v_user, 'created_at', now())
+      )).*
+      from jsonb_array_elements(v_payload -> 'subathon') as r(row_data);
+      v_applied := array_append(v_applied, 'subathon');
+    end if;
+  end if;
+
+  if coalesce(array_length(v_applied, 1), 0) = 0 then
+    raise exception 'That code had no data for the sections you selected';
+  end if;
+
+  return jsonb_build_object('applied', to_jsonb(v_applied));
+end;
+$$;
+
+revoke all on function public.streamkit_import_share_code(text, text[]) from public;
+grant execute on function public.streamkit_import_share_code(text, text[]) to authenticated;
+
+-- Phase 11: authoritative Subathon timer controls and verified-donation extension.
+create or replace function public.streamkit_ensure_subathon()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+begin
+  if auth.uid() is null then
+    raise exception 'Not authenticated';
+  end if;
+  insert into public.subathons (user_id)
+  values (auth.uid())
+  on conflict (user_id) do nothing;
+end
+$function$;
+
+revoke all on function public.streamkit_ensure_subathon() from public, anon, service_role;
+grant execute on function public.streamkit_ensure_subathon() to authenticated;
+
+create or replace function public.streamkit_set_subathon_paused(p_paused boolean)
+returns void
 language plpgsql
 security definer
 set search_path = ''
 as $function$
 declare
-  v_share record;
-  v_user_id uuid;
+  v_row public.subathons%rowtype;
+  v_seconds integer;
 begin
-  select auth.uid() into v_user_id;
-  if v_user_id is null then
+  if auth.uid() is null then
     raise exception 'Not authenticated';
   end if;
-
-  select * into v_share
-  from public.profile_share_codes
-  where code = upper(p_code);
-
-  if not found then
-    return query select false, 'Invalid or expired share code';
+  if p_paused is null then
+    raise exception 'Pause state is required';
   end if;
-
-  if v_share.expires_at < now() then
-    return query select false, 'Share code has expired';
+  insert into public.subathons (user_id)
+  values (auth.uid())
+  on conflict (user_id) do nothing;
+  select * into v_row from public.subathons where user_id = auth.uid() for update;
+  v_seconds := case
+    when v_row.is_paused or v_row.ends_at is null then greatest(v_row.remaining_seconds, 0)
+    else greatest(0, ceil(extract(epoch from (v_row.ends_at - now())))::integer)
+  end;
+  if p_paused then
+    update public.subathons
+    set remaining_seconds = v_seconds, is_paused = true, ends_at = null
+    where user_id = auth.uid();
+  else
+    if v_seconds <= 0 then
+      raise exception 'Add time before starting the countdown';
+    end if;
+    update public.subathons
+    set remaining_seconds = v_seconds,
+        is_paused = false,
+        ends_at = now() + (v_seconds * interval '1 second')
+    where user_id = auth.uid();
   end if;
-
-  return query select true, 'Settings imported successfully';
-end;
+end
 $function$;
 
-revoke all on function public.streamkit_import_share_code(text, text[]) from public;
-grant execute on function public.streamkit_import_share_code(text, text[]) to authenticated;
+revoke all on function public.streamkit_set_subathon_paused(boolean) from public, anon, service_role;
+grant execute on function public.streamkit_set_subathon_paused(boolean) to authenticated;
+
+create or replace function public.streamkit_add_subathon_time(p_minutes integer)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+declare
+  v_row public.subathons%rowtype;
+  v_seconds integer;
+  v_next_seconds integer;
+  v_running boolean;
+begin
+  if auth.uid() is null then
+    raise exception 'Not authenticated';
+  end if;
+  if p_minutes is null or p_minutes < 1 or p_minutes > 1440 then
+    raise exception 'Minutes must be between 1 and 1440';
+  end if;
+  insert into public.subathons (user_id)
+  values (auth.uid())
+  on conflict (user_id) do nothing;
+  select * into v_row from public.subathons where user_id = auth.uid() for update;
+  v_running := not v_row.is_paused and v_row.ends_at is not null and v_row.ends_at > now();
+  v_seconds := case
+    when v_running then greatest(0, ceil(extract(epoch from (v_row.ends_at - now())))::integer)
+    else greatest(v_row.remaining_seconds, 0)
+  end;
+  v_next_seconds := v_seconds + (p_minutes * 60);
+  update public.subathons
+  set remaining_seconds = v_next_seconds,
+      is_paused = not v_running,
+      ends_at = case
+        when v_running then now() + (v_next_seconds * interval '1 second')
+        else null
+      end
+  where user_id = auth.uid();
+end
+$function$;
+
+revoke all on function public.streamkit_add_subathon_time(integer) from public, anon, service_role;
+grant execute on function public.streamkit_add_subathon_time(integer) to authenticated;
+
+create or replace function public.streamkit_update_subathon_rate(p_minutes_per_dollar numeric)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+begin
+  if auth.uid() is null then
+    raise exception 'Not authenticated';
+  end if;
+  if p_minutes_per_dollar is null or p_minutes_per_dollar <= 0 or p_minutes_per_dollar > 1440 then
+    raise exception 'Minutes per USD must be between 0 and 1440';
+  end if;
+  insert into public.subathons (user_id, minutes_per_dollar)
+  values (auth.uid(), p_minutes_per_dollar)
+  on conflict (user_id) do update
+    set minutes_per_dollar = excluded.minutes_per_dollar;
+end
+$function$;
+
+revoke all on function public.streamkit_update_subathon_rate(numeric) from public, anon, service_role;
+grant execute on function public.streamkit_update_subathon_rate(numeric) to authenticated;
+
+create or replace function public.streamkit_reset_subathon()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+begin
+  if auth.uid() is null then
+    raise exception 'Not authenticated';
+  end if;
+  insert into public.subathons (user_id, remaining_seconds, is_paused, ends_at)
+  values (auth.uid(), 0, true, null)
+  on conflict (user_id) do update
+    set remaining_seconds = 0, is_paused = true, ends_at = null;
+end
+$function$;
+
+revoke all on function public.streamkit_reset_subathon() from public, anon, service_role;
+grant execute on function public.streamkit_reset_subathon() to authenticated;
+
+create or replace function public.streamkit_extend_subathon_from_tip()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+declare
+  v_row public.subathons%rowtype;
+  v_current_seconds integer;
+  v_added_seconds integer;
+  v_next_seconds integer;
+  v_running boolean;
+begin
+  if new.payment_status is distinct from 'successful'
+    or new.payment_transaction_id is null
+    or new.amount is null
+    or new.amount <= 0 then
+    return new;
+  end if;
+  select * into v_row
+  from public.subathons
+  where user_id = new.creator_id
+  for update;
+  if not found then
+    return new;
+  end if;
+  v_added_seconds := pg_catalog.floor(
+    (case when pg_catalog.upper(new.currency) = 'KHR'
+      then new.amount / 4000
+      else new.amount
+    end) * v_row.minutes_per_dollar * 60
+  )::integer;
+  if v_added_seconds <= 0 then
+    return new;
+  end if;
+  v_running := not v_row.is_paused and v_row.ends_at is not null and v_row.ends_at > now();
+  v_current_seconds := case
+    when v_running then greatest(0, pg_catalog.ceil(extract(epoch from (v_row.ends_at - now())))::integer)
+    else greatest(v_row.remaining_seconds, 0)
+  end;
+  v_next_seconds := v_current_seconds + v_added_seconds;
+  update public.subathons
+  set remaining_seconds = v_next_seconds,
+      is_paused = not v_running,
+      ends_at = case
+        when v_running then now() + (v_next_seconds * interval '1 second')
+        else null
+      end
+  where user_id = new.creator_id;
+  return new;
+end
+$function$;
+
+revoke all on function public.streamkit_extend_subathon_from_tip() from public, anon, authenticated, service_role;
+drop trigger if exists streamkit_extend_subathon_after_tip on public.tips;
+create trigger streamkit_extend_subathon_after_tip
+  after insert on public.tips
+  for each row
+  execute function public.streamkit_extend_subathon_from_tip();

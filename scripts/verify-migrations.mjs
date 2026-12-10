@@ -346,10 +346,14 @@ for (const [file, text] of sql) {
   )) {
     const fn = m[1];
     if (!/\bdelete\s+from\b/i.test(m[5])) continue;
-    const clientCallable = new RegExp(
-      String.raw`grant\s+execute\s+on\s+function\s+(?:public\.)?${fn}\s*\([^)]*\)[^;]*;`,
-      "i",
-    ).test(text);
+      const grant = text.match(
+        new RegExp(
+          String.raw`grant\s+execute\s+on\s+function\s+(?:public\.)?${fn}\s*\([^)]*\)[^;]*?\bto\s+([^;]+);`,
+          "i",
+        ),
+      );
+      const clientCallable =
+        grant !== null && /\b(?:public|anon|authenticated)\b/i.test(grant[1]);
     if (!clientCallable) continue;
     if (DELETE_OK[fn]) note(`${file}: ${fn}() deletes rows — ${DELETE_OK[fn]}`);
     else fail(file, `${fn}() deletes rows and is granted to a client role. "Clear" must hide, not destroy.`);

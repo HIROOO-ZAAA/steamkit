@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Check, Copy, Loader2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { buildSecureOverlayUrl } from "@/lib/overlay/secure-url";
 import styles from "./ObsLinkRow.module.css";
 
 type LoadState = "loading" | "ready" | "missing" | "error";
@@ -70,9 +71,9 @@ export default function ObsLinkRow({ label, path }: { label: string; path: strin
     if (!token) return;
 
     try {
-      await navigator.clipboard.writeText(
-        `${window.location.origin}${path}?token=${token}`,
-      );
+      const url = buildSecureOverlayUrl(window.location.origin, path, token);
+      if (!url) throw new Error("Secure overlay URL is unavailable");
+      await navigator.clipboard.writeText(url);
       setCopyState("copied");
     } catch {
       setCopyState("error");

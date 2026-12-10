@@ -1,0 +1,62 @@
+﻿{
+  "target": "gjnzkcnwbbbjzmwpvhsw.supabase.co",
+  "disposableUsersCleaned": true,
+  "failures": 9,
+  "results": [
+    {
+      "name": "authenticated sessions",
+      "status": "PASS",
+      "detail": "two disposable password sessions established"
+    },
+    {
+      "name": "owner create/read through RPC and table select",
+      "status": "FAIL",
+      "detail": "ensure_subathon: Could not find the function public.streamkit_ensure_subathon without parameters in the schema cache | PGRST202"
+    },
+    {
+      "name": "direct owner table writes",
+      "status": "INFO",
+      "detail": "direct INSERT/UPDATE/DELETE denied as designed; owner writes use RPCs"
+    },
+    {
+      "name": "RLS owner mutation boundary",
+      "status": "FAIL",
+      "detail": "subathons select: permission denied for table subathons | 42501"
+    },
+    {
+      "name": "RLS read policy",
+      "status": "FAIL",
+      "detail": "subathons select: permission denied for table subathons | 42501"
+    },
+    {
+      "name": "owner update RPC and refresh state",
+      "status": "FAIL",
+      "detail": "update_subathon_rate: Could not find the function public.streamkit_update_subathon_rate(p_minutes_per_dollar) in the schema cache | PGRST202"
+    },
+    {
+      "name": "reset RPC",
+      "status": "FAIL",
+      "detail": "reset_subathon: Could not find the function public.streamkit_reset_subathon without parameters in the schema cache | PGRST202"
+    },
+    {
+      "name": "add/start/pause RPCs",
+      "status": "FAIL",
+      "detail": "add_subathon_time: Could not find the function public.streamkit_add_subathon_time(p_minutes) in the schema cache | PGRST202"
+    },
+    {
+      "name": "OBS polling read path",
+      "status": "FAIL",
+      "detail": "anonymous overlay poll: permission denied for table subathons | 42501"
+    },
+    {
+      "name": "expiry and refresh handling",
+      "status": "FAIL",
+      "detail": "subathons select: permission denied for table subathons | 42501"
+    },
+    {
+      "name": "donation extension trigger",
+      "status": "FAIL",
+      "detail": "reset before tip: Could not find the function public.streamkit_reset_subathon without parameters in the schema cache | PGRST202"
+    }
+  ]
+}

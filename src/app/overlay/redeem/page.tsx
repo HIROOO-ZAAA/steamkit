@@ -1,6 +1,13 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { use, useEffect, useState } from 'react';
+
+type ConnectionState = 'connecting' | 'connected' | 'disconnected' | 'missing_token';
+type ConnectionSnapshot = { token: string; state: ConnectionState };
+
+interface RedeemOverlayProps {
+  searchParams: Promise<{ token?: string }>;
+}
 
 interface RedeemTrigger {
   claim_id: string;
@@ -16,43 +23,104 @@ interface RedeemTrigger {
   timestamp: number;
 }
 
-export default function RedeemOverlay() {
+type RedeemTimer = ReturnType<typeof setTimeout>;
+
+const EXIT_ANIMATION_DURATION_MS = 500;
+const EXIT_ANIMATION_REMOVAL_BUFFER_MS = 50;
+const MIN_DISPLAY_DURATION_MS = 1000;
+const DEFAULT_DISPLAY_DURATION_MS = 10000;
+
+function getEffectiveDisplayDuration(config: Record<string, unknown> | undefined) {
+  const value = config?.display_duration;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_DISPLAY_DURATION_MS;
+  return Math.max(value, MIN_DISPLAY_DURATION_MS);
+}
+
+function getExitAnimationDelay(config: Record<string, unknown> | undefined) {
+  return getEffectiveDisplayDuration(config) - EXIT_ANIMATION_DURATION_MS;
+}
+
+function getTrackerRemovalDelay(config: Record<string, unknown> | undefined) {
+  return getEffectiveDisplayDuration(config) + EXIT_ANIMATION_REMOVAL_BUFFER_MS;
+}
+
+function createRedeemEventTracker(
+  schedule: (callback: () => void, delay: number) => RedeemTimer,
+  cancel: (timer: RedeemTimer) => void,
+  onAdd: (trigger: RedeemTrigger) => void,
+  onRemove: (claimId: string) => void,
+) {
+  const activeClaimIds = new Set<string>();
+  const removalTimers = new Map<string, RedeemTimer>();
+
+  return {
+    receive(claim: unknown) {
+      if (!claim || typeof claim !== 'object') return false;
+      const redeemClaim = claim as RedeemTrigger;
+      const claimId = redeemClaim.claim_id;
+      if (typeof claimId !== 'string' || !claimId) return false;
+      if (activeClaimIds.has(claimId) || removalTimers.has(claimId)) return false;
+
+      activeClaimIds.add(claimId);
+      const timer = schedule(() => {
+        removalTimers.delete(claimId);
+        activeClaimIds.delete(claimId);
+        onRemove(claimId);
+      }, getTrackerRemovalDelay(redeemClaim.config));
+      removalTimers.set(claimId, timer);
+      onAdd(redeemClaim);
+      return true;
+    },
+    clear() {
+      for (const timer of removalTimers.values()) {
+        cancel(timer);
+      }
+      removalTimers.clear();
+      activeClaimIds.clear();
+    },
+    get activeCount() {
+      return activeClaimIds.size;
+    },
+    get timerCount() {
+      return removalTimers.size;
+    },
+  };
+}
+
+export default function RedeemOverlay({ searchParams }: RedeemOverlayProps) {
+  const { token = '' } = use(searchParams);
   const [triggers, setTriggers] = useState<RedeemTrigger[]>([]);
-  const [isConnected, setIsConnected] = useState(false);
+  const [connection, setConnection] = useState<ConnectionSnapshot>({
+    token,
+    state: token ? 'connecting' : 'missing_token',
+  });
+  const connectionState: ConnectionState =
+    connection.token === token ? connection.state : token ? 'connecting' : 'missing_token';
 
   useEffect(() => {
+    if (!token) return;
+
     // Connect to SSE for real-time redeem triggers
-    const eventSource = new EventSource('/api/events?filter=redeem_trigger');
+    const sseUrl = `/api/events?filter=redeem_trigger&token=${encodeURIComponent(token)}`;
+    const eventSource = new EventSource(sseUrl);
+    const tracker = createRedeemEventTracker(
+      (callback, delay) => setTimeout(callback, delay),
+      (timer) => clearTimeout(timer),
+      (trigger) => setTriggers((prev) => [...prev, trigger]),
+      (claimId) => setTriggers((prev) => prev.filter((t) => t.claim_id !== claimId)),
+    );
 
     eventSource.onopen = () => {
-      setIsConnected(true);
+      setConnection({ token, state: 'connected' });
     };
 
     eventSource.onerror = () => {
-      setIsConnected(false);
-      // Reconnect after 5 seconds
-      setTimeout(() => {
-        eventSource.close();
-        window.location.reload();
-      }, 5000);
+      setConnection({ token, state: 'disconnected' });
     };
 
     eventSource.addEventListener('redeem_trigger', (event) => {
       try {
-        const data = JSON.parse(event.data);
-        if (data.claim) {
-          const trigger: RedeemTrigger = {
-            ...data.claim,
-            timestamp: Date.now(),
-          };
-          setTriggers((prev) => [...prev, trigger]);
-
-          // Auto-remove after display duration (configurable)
-          const displayDuration = (data.claim.config?.display_duration as number) ?? 10000;
-          setTimeout(() => {
-            setTriggers((prev) => prev.filter((t) => t.claim_id !== trigger.claim_id));
-          }, displayDuration);
-        }
+        tracker.receive(JSON.parse(event.data).claim);
       } catch {
         // Ignore parse errors
       }
@@ -60,29 +128,10 @@ export default function RedeemOverlay() {
 
     return () => {
       eventSource.close();
+      tracker.clear();
+      setTriggers([]);
     };
-  }, []);
-
-  // Fallback: poll for triggers if SSE not available
-  useEffect(() => {
-    if (isConnected) return;
-
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetch('/api/redeems/pending?limit=10');
-        if (res.ok) {
-          const data = await res.json();
-          if (data.claims?.length) {
-            setTriggers((prev) => [...data.claims, ...prev].slice(0, 20));
-          }
-        }
-      } catch {
-        // Ignore poll errors
-      }
-    }, 3000);
-
-    return () => clearInterval(interval);
-  }, [isConnected]);
+  }, [token]);
 
   return (
     <div className="fixed inset-0 pointer-events-none z-50 overflow-hidden">
@@ -90,26 +139,24 @@ export default function RedeemOverlay() {
         <RedeemTriggerWidget key={trigger.claim_id} trigger={trigger} />
       ))}
       <div className="fixed bottom-2 right-2 text-xs text-gray-400 bg-black/50 px-2 py-1 rounded">
-        {isConnected ? '🟢 Live' : '🔴 Reconnecting...'}
+        {connectionState === 'connected'
+          ? '🟢 Live'
+          : connectionState === 'missing_token'
+            ? 'Token missing'
+            : connectionState === 'connecting'
+              ? 'Connecting...'
+              : '🔴 Reconnecting...'}
       </div>
+      {connectionState === 'missing_token' && (
+        <div className="fixed bottom-10 right-2 max-w-sm text-xs text-white bg-black/80 px-3 py-2 rounded">
+          Overlay token missing. Copy the authenticated Browser Source URL from the dashboard.
+        </div>
+      )}
     </div>
   );
 }
 
 function RedeemTriggerWidget({ trigger }: { trigger: RedeemTrigger }) {
-  const [show, setShow] = useState(true);
-  const [animationClass, setAnimationClass] = useState<'animate-in' | 'animate-out'>('animate-in');
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setAnimationClass('animate-out');
-      setTimeout(() => setShow(false), 500);
-    }, (trigger.config?.display_duration as number) ?? 10000);
-    return () => clearTimeout(timer);
-  }, [trigger]);
-
-  if (!show) return null;
-
   const baseStyles: React.CSSProperties = {
     position: 'fixed',
     bottom: '100px',
@@ -166,6 +213,8 @@ function RedeemTriggerWidget({ trigger }: { trigger: RedeemTrigger }) {
     },
   };
 
+  const exitDelay = getExitAnimationDelay(trigger.config);
+
   const animationStyles: Record<string, React.CSSProperties> = {
     'animate-in': {
       animation: 'slideUpFadeIn 0.5s cubic-bezier(0.16, 1, 0.3, 1)',
@@ -175,7 +224,9 @@ function RedeemTriggerWidget({ trigger }: { trigger: RedeemTrigger }) {
     },
   };
 
-  const animationStyle = animationStyles[animationClass] ?? {};
+  const animationStyle: React.CSSProperties = {
+    animation: `${animationStyles['animate-in'].animation}, ${animationStyles['animate-out'].animation} ${exitDelay}ms forwards`,
+  };
 
   const style = {
     ...baseStyles,
@@ -186,7 +237,7 @@ function RedeemTriggerWidget({ trigger }: { trigger: RedeemTrigger }) {
   const customIcon = String(trigger.config?.icon ?? '✨');
 
   return (
-    <div style={style} className={animationClass}>
+    <div style={style} className="animate-in">
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '12px' }}>
         {trigger.type === 'jumpscare' && (
           <span style={{ fontSize: '40px', animation: 'shake 0.5s infinite' }}>⚡</span>

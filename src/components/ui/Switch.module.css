@@ -1,0 +1,100 @@
+.switchWrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.label:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.track {
+  flex: none;
+  width: 44px;
+  height: 24px;
+  border: 2px solid var(--border-default);
+  border-radius: 9999px;
+  background: var(--bg-surface);
+  position: relative;
+  transition: all var(--transition-fast);
+}
+
+.thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--transition-fast);
+}
+
+.label:has(input:checked) .track {
+  background: var(--brand-primary);
+  border-color: var(--brand-primary);
+}
+
+.label:has(input:checked) .thumb {
+  transform: translateX(20px);
+  background: var(--bg-base);
+}
+
+.label:has(input:focus-visible) .track {
+  box-shadow: 0 0 0 2px var(--bg-base), 0 0 0 4px var(--brand-primary);
+}
+
+.label:has(input:disabled):has(input:checked) .track {
+  background: var(--border-default);
+  border-color: var(--border-default);
+}
+
+.label:has(input:disabled):has(input:checked) .thumb {
+  background: var(--text-muted);
+}
+
+.labelText {
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  user-select: none;
+}
+
+.label:has(input:disabled) .labelText {
+  color: var(--text-muted);
+}
+
+.description {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin: 0;
+  padding-left: 56px;
+}
+
+.errorMessage {
+  font-size: 12px;
+  color: #fca5a5;
+  margin: 0;
+  padding-left: 56px;
+}

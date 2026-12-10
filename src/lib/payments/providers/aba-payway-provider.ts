@@ -7,6 +7,7 @@ import {
   normalizeAbaPaymentStatus,
   verifyAbaCallback,
 } from "@/lib/payments/aba-payway";
+import { createIdempotencyKey } from "@/lib/payments/payment-provider";
 import type { AbaPaymentStatus } from "@/lib/payments/aba-payway";
 import type {
   CreatePaymentInput,
@@ -27,6 +28,7 @@ export class AbaPaywayProvider implements PaymentProvider {
       throw new Error("A valid creator and positive payment amount are required.");
     }
 
+    const idempotencyKey = input.metadata?.idempotencyKey ?? createIdempotencyKey("aba-pay");
     const tranId = createAbaTransactionId();
     const callbackUrl =
       process.env.ABA_PAYWAY_CALLBACK_URL ||
@@ -50,6 +52,7 @@ export class AbaPaywayProvider implements PaymentProvider {
         qrImage: qr.qrImage,
         deeplink: qr.deeplink,
         expiresAt: qr.expiresAt,
+        idempotencyKey,
       },
     };
   }

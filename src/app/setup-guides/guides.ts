@@ -372,6 +372,18 @@ const guideList: Guide[] = [
         ],
       },
       {
+        title: "Add the Redeem Triggers Browser source",
+        body: [
+          "In the dashboard OBS LINKS card, choose the copy action for Redeem Triggers. Paste the copied, authenticated URL into a new OBS Browser source; do not construct the address by hand.",
+          "The copied URL includes your private overlay credential. Keep it inside OBS and your private setup notes, and do not share it in a public guide, chat message, or support screenshot.",
+        ],
+        points: [
+          "Give the source a recognizable name such as Steam Kit Redeem Triggers so it stays separate from the alert overlay.",
+          "Use the same Browser source workflow as the alert overlay: paste the URL into the URL field and leave the page in the browser source.",
+        ],
+        links: [{ label: "Open the dashboard", href: "/dashboard" }],
+      },
+      {
         title: "Bring in additional widgets only when needed",
         body: [
           "The alert overlay is separate from goals, leaderboards, and the custom widget overlay. Each page that exposes a copyable URL gives you a browser-source link for that widget.",

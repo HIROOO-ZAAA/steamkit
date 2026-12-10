@@ -14,6 +14,7 @@ import {
   MonitorPlay,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { buildSecureOverlayUrl } from "@/lib/overlay/secure-url";
 import type { CreatorTipSettings, TipPaymentMethod, TipSettings } from "@/lib/types";
 import { AbaLogo, BakongLogo, MerchantLogo } from "@/components/PaymentBrand";
 import PageHeader from "@/components/ui/PageHeader";
@@ -422,7 +423,9 @@ export default function TipsSettingsPage() {
 
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const tipsUrl = username ? `${origin}/pay/${username}` : "";
-  const feedUrl = feedToken ? `${origin}/overlay/feed?token=${feedToken}` : "";
+  const feedUrl = feedToken
+    ? buildSecureOverlayUrl(origin, "/overlay/feed", feedToken) ?? ""
+    : "";
 
   useEffect(() => {
     let cancelled = false;

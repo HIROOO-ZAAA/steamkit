@@ -1,59 +1,12 @@
 import { NextRequest } from "next/server";
-import { createClient } from "@/lib/supabase/server";
-import { createAdminClient } from "@/lib/supabase/admin";
 import { subscribeMediaShare, formatMediaShareSSEEvent } from "@/lib/mediashare/sse";
+import { resolveObsWidgetCreator } from "@/lib/mediashare/creator-auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-async function resolveCreatorId(request: NextRequest): Promise<string | null> {
-  const token = request.nextUrl.searchParams.get("token");
-  const creatorParam = request.nextUrl.searchParams.get("creator_id") || request.nextUrl.searchParams.get("creatorId");
-  if (creatorParam) return creatorParam;
-
-  const admin = createAdminClient();
-
-  if (token) {
-    try {
-      const { data } = await admin.rpc("streamkit_resolve_overlay", {
-        p_token: token,
-      });
-      const resolved = (data as { creator_id?: string }[] | null)?.[0];
-      if (resolved?.creator_id) {
-        return resolved.creator_id;
-      }
-
-      const { data: cred } = await admin
-        .from("streamkit_overlay_credentials")
-        .select("creator_id")
-        .eq("overlay_token", token)
-        .maybeSingle();
-
-      if (cred?.creator_id) {
-        return cred.creator_id;
-      }
-    } catch {
-      // Fall through to auth session
-    }
-  }
-
-  try {
-    const sessionClient = await createClient();
-    const {
-      data: { user },
-    } = await sessionClient.auth.getUser();
-    if (user?.id) {
-      return user.id;
-    }
-  } catch {
-    // No session
-  }
-
-  return null;
-}
-
 export async function GET(request: NextRequest) {
-  const creatorId = await resolveCreatorId(request);
+  const creatorId = await resolveObsWidgetCreator(request);
 
   if (!creatorId) {
     return new Response(JSON.stringify({ error: "Unauthorized access to media share events." }), {

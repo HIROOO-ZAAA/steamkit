@@ -1,0 +1,42 @@
+{
+  "testedAt": "2026-12-10T17:00:53.120Z",
+  "table": "public.subathons",
+  "checks": [
+    {
+      "name": "anonymous subathon table read/schema",
+      "status": 401,
+      "ok": false,
+      "error": {
+        "code": "42501",
+        "message": "permission denied for table subathons"
+      }
+    },
+    {
+      "name": "service-role subathon table read/schema",
+      "status": 403,
+      "ok": false,
+      "error": {
+        "code": "42501",
+        "message": "permission denied for table subathons"
+      }
+    },
+    {
+      "name": "anonymous owner RPC access denied",
+      "status": 404,
+      "ok": false,
+      "error": {
+        "code": "PGRST202",
+        "message": "Could not find the function public.streamkit_ensure_subathon without parameters in the schema cache"
+      }
+    },
+    {
+      "name": "service-role owner RPC access denied",
+      "status": 404,
+      "ok": false,
+      "error": {
+        "code": "PGRST202",
+        "message": "Could not find the function public.streamkit_ensure_subathon without parameters in the schema cache"
+      }
+    }
+  ]
+}

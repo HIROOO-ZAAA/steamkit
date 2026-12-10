@@ -66,40 +66,30 @@ export async function PATCH(
       return json({ error: "Subscription not found or access denied." }, 404);
     }
 
-    if (immediate) {
-      const { data: updated, error: updateError } = await supabase
-        .from("subscriptions")
-        .update({
-          status: "cancelled",
-          cancelled_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", subscriptionId)
-        .select()
-        .single();
+    const { error: cancelError } = await supabase.rpc("streamkit_cancel_subscription", {
+      p_subscription_id: subscriptionId,
+      p_actor_id: user.id,
+      p_immediate: immediate,
+    });
 
-      if (updateError) {
-        return json({ error: "Failed to cancel subscription." }, 500);
-      }
-
-      return json({ ok: true, subscription: updated });
-    } else {
-      const { data: updated, error: updateError } = await supabase
-        .from("subscriptions")
-        .update({
-          cancel_at_period_end: true,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", subscriptionId)
-        .select()
-        .single();
-
-      if (updateError) {
-        return json({ error: "Failed to schedule cancellation." }, 500);
-      }
-
-      return json({ ok: true, subscription: updated });
+    if (cancelError) {
+      return json(
+        { error: immediate ? "Failed to cancel subscription." : "Failed to schedule cancellation." },
+        500,
+      );
     }
+
+    const { data: updated, error: reloadError } = await supabase
+      .from("subscriptions")
+      .select("*")
+      .eq("id", subscriptionId)
+      .single();
+
+    if (reloadError || !updated) {
+      return json({ error: "Subscription was updated but could not be reloaded." }, 500);
+    }
+
+    return json({ ok: true, subscription: updated });
   } catch (error) {
     console.error("Creator subscription cancel error:", error);
     return json({ error: "Failed to update subscription." }, 500);

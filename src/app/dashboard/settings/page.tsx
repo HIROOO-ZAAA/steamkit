@@ -453,14 +453,29 @@ export default function SettingsPage() {
         throw new Error("Select at least one section to import.");
       }
 
-      const { data, error } = await supabase.rpc(
-        "streamkit_import_share_code",
-        { p_code: code, p_sections: importSections },
-      );
-      if (error) throw new Error(error.message);
+      const runImport = (confirmReplace: boolean) =>
+        supabase.rpc("streamkit_import_share_code", {
+          p_code: code,
+          p_sections: importSections,
+          p_confirm_replace: confirmReplace,
+        });
 
-      const applied = Array.isArray((data as { applied?: string[] })?.applied)
-        ? ((data as { applied: string[] }).applied ?? [])
+      let result = await runImport(false);
+      if (result.error && /replace existing/i.test(result.error.message)) {
+        const confirmed = window.confirm(
+          `${result.error.message} Replace those settings and continue?`,
+        );
+        if (!confirmed) {
+          throw new Error("Import cancelled.");
+        }
+        result = await runImport(true);
+      }
+      if (result.error) throw new Error(result.error.message);
+
+      const applied = Array.isArray(
+        (result.data as { applied?: string[] })?.applied,
+      )
+        ? ((result.data as { applied: string[] }).applied ?? [])
         : [];
 
       setImportCode("");

@@ -2,6 +2,7 @@ import "server-only";
 
 import { createHmac } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getTrustedRateLimitAddress } from "@/lib/payments/rate-limit-address";
 
 type AdminClient = ReturnType<typeof createAdminClient>;
 
@@ -15,8 +16,7 @@ export async function allowPaymentRequest(
   const secret = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!secret) throw new Error("Payment service is not configured");
 
-  const address =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const address = getTrustedRateLimitAddress(request.headers);
   const fingerprint = createHmac("sha256", secret)
     .update(`${scope}:${address}`)
     .digest("hex");

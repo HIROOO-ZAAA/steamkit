@@ -16,8 +16,25 @@ export { Select, SimpleSelect } from "./Select";
 export { Badge } from "./Badge";
 export { default as PageHeader } from "./PageHeader";
 export { Modal, ModalHeader, ModalBody, ModalFooter, type ModalSize } from "./Modal";
-export { Table, SimpleTable, type Column } from "./Table";
+export { Table, SimpleTable } from "./Table";
+export type { Column } from "./Table";
 export { FormField, FormFieldSection, FormRow, FormActions } from "./FormField";
+
+// Form components
+export { Checkbox } from "./Checkbox";
+export { Radio, RadioGroup } from "./Radio";
+export { Switch } from "./Switch";
+
+// Navigation & layout
+export { Tabs, TabList, TabTrigger, TabContent } from "./Tabs";
+export { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "./Accordion";
+export { ScrollArea } from "./ScrollArea";
+export { Separator } from "./Separator";
+
+// Feedback & data display
+export { ToastProvider, useToast, useToasts } from "./Toast";
+export { Progress, CircularProgress } from "./Progress";
+export { Skeleton } from "./Skeleton";
 
 // Dashboard components (re-exported for overlay use)
 export { default as ObsLinkRow } from "@/components/dashboard/ObsLinkRow";

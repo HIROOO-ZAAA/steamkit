@@ -9,7 +9,6 @@ type GoLiveEndpoint = {
   id: string;
   platform: "telegram" | "discord";
   endpoint_id: string;
-  endpoint_hash: string;
   is_active: boolean;
   message_template: string;
   created_at: string;

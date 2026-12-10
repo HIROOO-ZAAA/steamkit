@@ -1,10 +1,12 @@
 import { NextRequest } from "next/server";
-import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { validateYouTubeVideo } from "@/lib/mediashare/youtube";
 import { broadcastMediaShare } from "@/lib/mediashare/sse";
+import { resolveObsWidgetCreator } from "@/lib/mediashare/creator-auth";
 
 export const runtime = "nodejs";
+
+type AdminClient = ReturnType<typeof createAdminClient>;
 
 function json(body: unknown, status = 200) {
   return Response.json(body, {
@@ -13,52 +15,24 @@ function json(body: unknown, status = 200) {
   });
 }
 
-async function resolveCreatorId(request: NextRequest): Promise<string | null> {
-  const token = request.nextUrl.searchParams.get("token");
-  const admin = createAdminClient();
+async function tipBelongsToCreator(
+  admin: AdminClient,
+  tipId: string,
+  creatorId: string
+): Promise<boolean> {
+  const { data, error } = await admin
+    .from("tips")
+    .select("id")
+    .eq("id", tipId)
+    .eq("creator_id", creatorId)
+    .maybeSingle();
 
-  if (token) {
-    try {
-      const { data } = await admin.rpc("streamkit_resolve_overlay", {
-        p_token: token,
-      });
-      const resolved = (data as { creator_id?: string }[] | null)?.[0];
-      if (resolved?.creator_id) {
-        return resolved.creator_id;
-      }
-
-      const { data: cred } = await admin
-        .from("streamkit_overlay_credentials")
-        .select("creator_id")
-        .eq("overlay_token", token)
-        .maybeSingle();
-
-      if (cred?.creator_id) {
-        return cred.creator_id;
-      }
-    } catch {
-      // Fall through to auth session
-    }
-  }
-
-  try {
-    const sessionClient = await createClient();
-    const {
-      data: { user },
-    } = await sessionClient.auth.getUser();
-    if (user?.id) {
-      return user.id;
-    }
-  } catch {
-    // No session
-  }
-
-  return null;
+  return !error && data?.id === tipId;
 }
 
 export async function GET(request: NextRequest) {
   try {
-    const creatorId = await resolveCreatorId(request);
+    const creatorId = await resolveObsWidgetCreator(request);
     if (!creatorId) {
       return json({ error: "Unauthorized access to media share queue." }, 401);
     }
@@ -102,14 +76,7 @@ export async function POST(request: NextRequest) {
         return json({ error: "Valid media request ID is required." }, 400);
       }
 
-      let creatorId = await resolveCreatorId(request);
-      if (!creatorId && body.token) {
-        const { data } = await admin.rpc("streamkit_resolve_overlay", {
-          p_token: body.token,
-        });
-        const resolved = (data as { creator_id?: string }[] | null)?.[0];
-        creatorId = resolved?.creator_id || null;
-      }
+      const creatorId = await resolveObsWidgetCreator(request, body.token);
 
       if (!creatorId) {
         return json({ error: "Unauthorized to update queue." }, 401);
@@ -192,17 +159,21 @@ export async function POST(request: NextRequest) {
       return json({ error: "YouTube URL is required." }, 400);
     }
 
-    let creatorId = body.creator_id || body.creatorId || (await resolveCreatorId(request));
-    if (!creatorId && body.token) {
-      const { data } = await admin.rpc("streamkit_resolve_overlay", {
-        p_token: body.token,
-      });
-      const resolved = (data as { creator_id?: string }[] | null)?.[0];
-      creatorId = resolved?.creator_id || null;
+    const creatorId = await resolveObsWidgetCreator(request, body.token);
+    if (!creatorId) {
+      return json({ error: "Unauthorized access to media share queue." }, 401);
     }
 
-    if (!creatorId) {
-      return json({ error: "Creator ID is required to enqueue media." }, 400);
+    const tipId = body.tip_id || body.tipId || null;
+    if (tipId !== null) {
+      if (typeof tipId !== "string") {
+        return json({ error: "Invalid tip association." }, 400);
+      }
+
+      const tipOwnerMatches = await tipBelongsToCreator(admin, tipId, creatorId);
+      if (!tipOwnerMatches) {
+        return json({ error: "Invalid tip association." }, 403);
+      }
     }
 
     // Validate YouTube URL
@@ -216,7 +187,6 @@ export async function POST(request: NextRequest) {
     const title = validation.title || "YouTube Video";
     const thumbnailUrl = validation.thumbnailUrl || null;
     const durationSeconds = validation.durationSeconds || body.duration_seconds || 180;
-    const tipId = body.tip_id || body.tipId || null;
 
     const { data, error } = await admin
       .from("media_share")
