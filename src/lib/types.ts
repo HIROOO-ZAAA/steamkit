@@ -124,6 +124,7 @@ export interface Subathon {
   remaining_seconds: number;
   minutes_per_dollar: number;
   is_paused: boolean;
+  ends_at: string | null;
   created_at: string;
 }
 
