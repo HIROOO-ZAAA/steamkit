@@ -2,6 +2,7 @@
 
 import { use, useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { subathonSecondsLeft } from "@/lib/subathon/timer";
 import styles from "./subathon-overlay.module.css";
 
 type TimerSnapshot = {
@@ -21,7 +22,7 @@ export default function SubathonOverlay({
   const [supabase] = useState(() => createClient());
   const [creatorId, setCreatorId] = useState("");
   const [snapshot, setSnapshot] = useState<TimerSnapshot | null>(null);
-  const [now, setNow] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
   const [status, setStatus] = useState<"loading" | "ready" | "invalid" | "error">("loading");
 
   useEffect(() => {
@@ -66,6 +67,7 @@ export default function SubathonOverlay({
             is_paused: Boolean(data.is_paused),
             ends_at: typeof data.ends_at === "string" ? data.ends_at : null,
           });
+          setNow(Date.now());
           setStatus("ready");
         }
       }
@@ -88,9 +90,7 @@ export default function SubathonOverlay({
 
   const seconds = useMemo(() => {
     if (!snapshot) return 0;
-    if (snapshot.is_paused || !snapshot.ends_at) return snapshot.remaining_seconds;
-    if (now === 0) return snapshot.remaining_seconds;
-    return Math.max(0, Math.ceil((new Date(snapshot.ends_at).getTime() - now) / 1000));
+    return subathonSecondsLeft(snapshot, now);
   }, [now, snapshot]);
 
   const formatted = `${Math.floor(seconds / 3600).toString().padStart(2, "0")}:${Math.floor((seconds % 3600) / 60).toString().padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;

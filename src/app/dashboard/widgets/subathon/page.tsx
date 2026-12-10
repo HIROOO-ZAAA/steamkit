@@ -1,10 +1,11 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { Pause, Play, RotateCcw, TriangleAlert } from 'lucide-react'
 import PageHeader from '@/components/ui/PageHeader'
 import ObsLinkRow from '@/components/dashboard/ObsLinkRow'
+import { subathonSecondsLeft } from '@/lib/subathon/timer'
 import styles from './subathon.module.css'
 
 type SubathonRow = {
@@ -25,57 +26,43 @@ export default function SubathonPage() {
   const [error, setError] = useState('')
   const [supabase] = useState(() => createClient())
 
-  useEffect(() => {
-    let cancelled = false
+  const loadTimer = useCallback(async (showLoading = false) => {
+    if (showLoading) setLoading(true)
+    try {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) throw new Error('Sign in to configure your timer.')
+      setUserId(user.id)
 
-    async function loadTimer() {
-      try {
-        const { data: { user } } = await supabase.auth.getUser()
-        if (!user) throw new Error('Sign in to configure your timer.')
-        setUserId(user.id)
+      const { error: ensureError } = await supabase.rpc('streamkit_ensure_subathon')
+      if (ensureError) throw ensureError
 
-        const { data: existing, error: loadError } = await supabase
-          .from('subathons')
-          .select('remaining_seconds, minutes_per_dollar, is_paused, ends_at')
-          .eq('user_id', user.id)
-          .maybeSingle()
-        if (loadError) throw loadError
+      const { data, error: loadError } = await supabase
+        .from('subathons')
+        .select('remaining_seconds, minutes_per_dollar, is_paused, ends_at')
+        .eq('user_id', user.id)
+        .maybeSingle()
+      if (loadError) throw loadError
+      if (!data) throw new Error('Unable to load timer.')
 
-        let data = existing
-        if (!data) {
-          const created = await supabase
-            .from('subathons')
-            .insert({ user_id: user.id })
-            .select('remaining_seconds, minutes_per_dollar, is_paused, ends_at')
-            .single()
-          if (created.error) throw created.error
-          data = created.data
-        }
-
-        if (cancelled) return
-        const timer = data as SubathonRow
-        const seconds = timer.is_paused || !timer.ends_at
-          ? Number(timer.remaining_seconds)
-          : Math.max(0, Math.ceil((new Date(timer.ends_at).getTime() - Date.now()) / 1000))
-        setSecondsLeft(seconds)
-        setMinutesPerDollar(String(timer.minutes_per_dollar))
-        setIsRunning(!timer.is_paused && seconds > 0)
-        setLoadFailed(false)
-      } catch (loadError) {
-        if (!cancelled) {
-          setLoadFailed(true)
-          setError(loadError instanceof Error ? loadError.message : 'Unable to load timer.')
-        }
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
+      const timer = data as SubathonRow
+      const seconds = subathonSecondsLeft(timer)
+      setSecondsLeft(seconds)
+      setMinutesPerDollar(String(timer.minutes_per_dollar))
+      setIsRunning(!timer.is_paused && seconds > 0)
+      setLoadFailed(false)
+    } catch (loadError) {
+      setLoadFailed(true)
+      setError(loadError instanceof Error ? loadError.message : 'Unable to load timer.')
+    } finally {
+      if (showLoading) setLoading(false)
     }
-
-    void loadTimer()
-    return () => { cancelled = true }
-    // Loading the persisted timer on mount is the intended use of an effect.
-     
   }, [supabase])
+
+  useEffect(() => {
+    // Loading persisted state is the external synchronization this effect owns.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadTimer(true)
+  }, [loadTimer])
 
   useEffect(() => {
     if (!isRunning) return
@@ -85,32 +72,28 @@ export default function SubathonPage() {
     return () => window.clearInterval(timer)
   }, [isRunning])
 
-  // Stopping the timer also has to persist that end-state, so this must be an
-  // effect rather than derived render logic.
-   
+  const runMutation = useCallback(async (name: string, args: Record<string, unknown> = {}) => {
+    if (!userId) return false
+    setSaving(true)
+    setError('')
+    const { error: mutationError } = await supabase.rpc(name, args)
+    if (mutationError) {
+      setError(mutationError.message || 'Unable to save timer settings.')
+      setSaving(false)
+      return false
+    }
+    await loadTimer()
+    setSaving(false)
+    return true
+  }, [loadTimer, supabase, userId])
+
   useEffect(() => {
     if (isRunning && secondsLeft === 0 && userId) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setIsRunning(false)
-      void persistTimer(0, false)
+      void runMutation('streamkit_set_subathon_paused', { p_paused: true })
     }
-  }, [isRunning, secondsLeft, userId])
-
-  async function persistTimer(seconds: number, running: boolean) {
-    if (!userId) return
-    setSaving(true)
-    setError('')
-    const endsAt = running ? new Date(Date.now() + seconds * 1000).toISOString() : null
-    const { error: saveError } = await supabase.from('subathons').upsert({
-      user_id: userId,
-      remaining_seconds: seconds,
-      minutes_per_dollar: Number(minutesPerDollar) || 1,
-      is_paused: !running,
-      ends_at: endsAt,
-    }, { onConflict: 'user_id' })
-    if (saveError) setError('Unable to save timer settings.')
-    setSaving(false)
-  }
+  }, [isRunning, secondsLeft, userId, runMutation])
 
   function formatTime(totalSecs: number) {
     const hrs = Math.floor(totalSecs / 3600)
@@ -120,9 +103,7 @@ export default function SubathonPage() {
   }
 
   async function handleAddTime(minutes: number) {
-    const nextSeconds = secondsLeft + minutes * 60
-    setSecondsLeft(nextSeconds)
-    await persistTimer(nextSeconds, isRunning)
+    await runMutation('streamkit_add_subathon_time', { p_minutes: minutes })
   }
 
   async function handleToggle() {
@@ -131,14 +112,22 @@ export default function SubathonPage() {
       setError('Add time before starting the countdown.')
       return
     }
-    setIsRunning(nextRunning)
-    await persistTimer(secondsLeft, nextRunning)
+    await runMutation('streamkit_set_subathon_paused', { p_paused: !nextRunning })
   }
 
   async function handleReset() {
-    setIsRunning(false)
-    setSecondsLeft(0)
-    await persistTimer(0, false)
+    await runMutation('streamkit_reset_subathon')
+  }
+
+  async function handleRateBlur() {
+    const rate = Number(minutesPerDollar)
+    if (!Number.isFinite(rate) || rate <= 0) {
+      setError('Minutes per USD must be greater than zero.')
+      return
+    }
+    await runMutation('streamkit_update_subathon_rate', {
+      p_minutes_per_dollar: rate,
+    })
   }
 
   if (loading) {
@@ -174,7 +163,7 @@ export default function SubathonPage() {
               className={styles.input}
               value={minutesPerDollar}
               onChange={(event) => setMinutesPerDollar(event.target.value)}
-              onBlur={() => void persistTimer(secondsLeft, isRunning)}
+              onBlur={() => void handleRateBlur()}
               disabled={saving || loadFailed}
             />
           </div>
