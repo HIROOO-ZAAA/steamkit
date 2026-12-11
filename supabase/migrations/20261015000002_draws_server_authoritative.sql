@@ -173,13 +173,12 @@ revoke all on function public.streamkit_draw_raffle_winner(uuid) from public;
 grant execute on function public.streamkit_draw_raffle_winner(uuid) to authenticated;
 
 -- ── Spin draw ────────────────────────────────────────────────────────────────
--- Token-authenticated: the OBS overlay is an anonymous page, and the same
--- overlay token already grants it this creator's alert configuration. It grants
--- nothing new here, and the draw is constrained to genuine donations so it
--- cannot be used to spin at will.
+-- Token-authenticated: the OBS overlay is an anonymous page. A valid tip_id
+-- is required — anonymous null-tip calls are rejected to prevent unwarranted
+-- spins and audit-trail pollution.
 create or replace function public.streamkit_spin_wheel(
   p_token text,
-  p_tip_id uuid default null
+  p_tip_id uuid
 )
 returns table (
   picked_index integer,
@@ -232,10 +231,9 @@ begin
   end if;
   v_count := jsonb_array_length(v_slices);
 
-  -- A tip is optional so the creator can spin manually. When one is supplied it
-  -- must be a real donation to this creator and large enough to trigger --
-  -- otherwise anyone holding the overlay token could spin at will.
-  v_amount := null;
+  -- When p_tip_id is supplied it must be a real donation to this creator and
+  -- large enough to trigger. When null the call is rejected outright (overlay
+  -- must always present a real tip).
   if p_tip_id is not null then
     select t.amount, t.currency into v_amount, v_currency
     from public.tips as t
@@ -262,6 +260,9 @@ begin
       return query select null::integer, null::text, null::uuid, false, v_slices;
       return;
     end if;
+  else
+    -- Null tip_id is not allowed for the overlay RPC.
+    raise exception 'tip_id is required for overlay spin' using errcode = '42501';
   end if;
 
   -- Checked before drawing rather than left to the unique index to reject.
@@ -269,7 +270,7 @@ begin
   -- legitimately ask about a tip it has already spun. Letting the INSERT fail
   -- would surface a raw unique-violation as an error on the stream; returning
   -- "do not spin" is the same quiet outcome as a sub-threshold tip.
-  if p_tip_id is not null and exists (
+  if exists (
     select 1
     from public.spin_wheel_spins as s
     where s.tip_id = p_tip_id
@@ -294,6 +295,71 @@ $function$;
 
 revoke all on function public.streamkit_spin_wheel(text, uuid) from public;
 grant execute on function public.streamkit_spin_wheel(text, uuid) to anon, authenticated;
+
+-- ── Manual spin from creator dashboard ────────────────────────────────────────
+-- Authenticated-only: a creator manually spins from the dashboard. Requires
+-- ownership of the wheel (creator_id match) and records the spin with the
+-- creator's user_id so the audit trail is preserved. Manual spins use tip_id = NULL
+-- and are intentionally not deduplicated (the unique index on tip_id excludes NULLs),
+-- because a creator may rehearse multiple times deliberately.
+create or replace function public.streamkit_spin_wheel_manual(
+  p_creator_id uuid
+)
+returns table (
+  picked_index integer,
+  picked_label text,
+  spin_id uuid,
+  should_spin boolean,
+  slices jsonb
+)
+language plpgsql
+security definer
+set search_path = ''
+as $function$
+declare
+  v_wheel public.spin_wheels;
+  v_slices jsonb;
+  v_count integer;
+  v_index integer;
+  v_label text;
+  v_spin_id uuid;
+begin
+  -- Verify the caller is the wheel's owner.
+  if auth.uid() is null then
+    raise exception 'not signed in' using errcode = '42501';
+  end if;
+
+  if auth.uid() != p_creator_id then
+    raise exception 'not owner of this wheel' using errcode = '42501';
+  end if;
+
+  select * into v_wheel
+  from public.spin_wheels as w
+  where w.user_id = p_creator_id;
+
+  if not found then
+    raise exception 'no spin wheel configured' using errcode = 'P0002';
+  end if;
+
+  v_slices := v_wheel.slices;
+  if v_slices is null or jsonb_array_length(v_slices) = 0 then
+    raise exception 'the spin wheel has no slices' using errcode = 'P0001';
+  end if;
+  v_count := jsonb_array_length(v_slices);
+
+  v_index := floor(random() * v_count)::integer;
+  v_label := v_slices -> v_index ->> 'label';
+
+  insert into public.spin_wheel_spins (user_id, tip_id, slice_index, slice_label)
+  values (p_creator_id, null, v_index, v_label)
+  returning id into v_spin_id;
+
+  return query select v_index, v_label, v_spin_id, true, v_wheel.slices;
+end
+$function$;
+
+revoke all on function public.streamkit_spin_wheel_manual(uuid) from public;
+grant execute on function public.streamkit_spin_wheel_manual(uuid) to authenticated;
 
 -- ── Wheel configuration for the overlay ──────────────────────────────────────
 -- The overlay needs the slice list before anything is drawn, or it renders its
