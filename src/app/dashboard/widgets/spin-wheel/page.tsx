@@ -51,12 +51,11 @@ export default function SpinWheelPage() {
   }, [supabase])
 
   /**
-   * Manual test spin.
+   * Manual test spin from the creator dashboard.
    *
-   * The draw is decided by `streamkit_spin_wheel` and recorded in
-   * `spin_wheel_spins`, exactly as an automatic spin from a tip is. The RPC
-   * allows a null tip id precisely so a creator can rehearse without consuming
-   * a real donation, though the result is then stored as a test spin.
+   * Calls `streamkit_spin_wheel_manual` which requires authenticated session
+   * and ownership of the wheel. A tip_id of null is recorded in the audit trail
+   * to allow deliberate practice spins without consuming a real donation.
    */
   async function handleSpinWheel() {
     if (spinning || slices.length === 0) return
@@ -69,24 +68,10 @@ export default function SpinWheelPage() {
       return
     }
 
-    // The overlay token is the only credential the RPC accepts, and the
-    // dashboard is the authenticated surface that owns it.
-    const { data: cred } = await supabase
-      .from('streamkit_overlay_credentials')
-      .select('token')
-      .eq('creator_id', user.id)
-      .maybeSingle()
-
-    if (!cred?.token) {
-      setSpinning(false)
-      setMessageTone('error')
-      setMessage('No overlay token yet — open the OBS page first.')
-      return
-    }
-
-    const { data, error } = await supabase.rpc('streamkit_spin_wheel', {
-      p_token: cred.token,
-      p_tip_id: null,
+    // The dashboard is authenticated — call the manual spin RPC that requires
+    // ownership of the wheel and records a null tip_id for the audit trail.
+    const { data, error } = await supabase.rpc('streamkit_spin_wheel_manual', {
+      p_creator_id: user.id,
     })
 
     const row = (data as
@@ -94,6 +79,7 @@ export default function SpinWheelPage() {
           picked_index: number | null
           picked_label: string | null
           should_spin: boolean
+          slices: unknown[]
         }[]
       | null)?.[0]
 
