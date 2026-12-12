@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { buildSecureOverlayUrl } from "@/lib/overlay/secure-url";
 import {
   ALERT_DURATION_SECONDS,
   amountForTierTest,
@@ -344,11 +345,12 @@ export default function AlertSettingsPage() {
 
       if (cancelled) return;
       if (cred?.token) {
-        const base =
-          typeof window !== "undefined"
-            ? window.location.origin
-            : "http://localhost:3000";
-        setObsUrl(`${base}/overlay/alerts?token=${cred.token}`);
+        const url = buildSecureOverlayUrl(
+          window.location.origin,
+          "/overlay/alerts",
+          cred.token,
+        );
+        setObsUrl(url ?? "");
       }
 
       const { data: settings, error: settingsError } = await supabase

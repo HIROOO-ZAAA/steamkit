@@ -4,6 +4,8 @@ export const runtime = "nodejs";
 
 const VERIFY_TIMEOUT_MS = 8000;
 const MAX_HTML_CHARS = 300_000;
+const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 function jsonError(message: string, status: number) {
   return Response.json(
@@ -19,6 +21,17 @@ function isAllowedHost(hostname: string) {
     host.endsWith(".payway.com.kh") ||
     host === "ababank.com" ||
     host.endsWith(".ababank.com")
+  );
+}
+
+function isAllowedAbaUrl(url: URL) {
+  const supportedProtocol = url.protocol === "https:" || url.protocol === "http:";
+  return (
+    supportedProtocol &&
+    !url.username &&
+    !url.password &&
+    !url.port &&
+    isAllowedHost(url.hostname)
   );
 }
 
@@ -109,9 +122,9 @@ export async function POST(request: NextRequest) {
     return jsonError("Only http(s) ABA links are supported.", 400);
   }
 
-  if (!isAllowedHost(parsed.hostname)) {
+  if (!isAllowedAbaUrl(parsed)) {
     return jsonError(
-      "That is not an ABA PayWay link. Use a link.payway.com.kh or ABA bank URL.",
+      "That is not a supported ABA PayWay link. Use a standard ABA host and port.",
       422,
     );
   }
@@ -127,18 +140,56 @@ export async function POST(request: NextRequest) {
   const timer = setTimeout(() => controller.abort(), VERIFY_TIMEOUT_MS);
 
   try {
-    const response = await fetch(parsed.toString(), {
-      method: "GET",
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        Accept: "text/html,application/xhtml+xml",
-        "Accept-Language": "en-US,en;q=0.9",
-      },
-      cache: "no-store",
-    });
+    let currentUrl = parsed;
+    let response: Response | null = null;
+
+    for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount += 1) {
+      response = await fetch(currentUrl.toString(), {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          Accept: "text/html,application/xhtml+xml",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+        cache: "no-store",
+      });
+
+      if (!REDIRECT_STATUSES.has(response.status)) break;
+
+      const location = response.headers.get("location");
+      await response.body?.cancel();
+      if (!location) {
+        return jsonError("The ABA link returned an invalid redirect.", 422);
+      }
+      if (redirectCount === MAX_REDIRECTS) {
+        return jsonError("The ABA link redirected too many times.", 422);
+      }
+
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        return jsonError("The ABA link returned an invalid redirect.", 422);
+      }
+      if (
+        !isAllowedAbaUrl(nextUrl) ||
+        (currentUrl.protocol === "https:" && nextUrl.protocol !== "https:")
+      ) {
+        return jsonError(
+          "That link redirects away from ABA. Verification cancelled.",
+          422,
+        );
+      }
+
+      currentUrl = nextUrl;
+    }
+
+    if (!response) {
+      return jsonError("Could not reach that link right now. Try again.", 502);
+    }
 
     if (!response.ok) {
       return jsonError(

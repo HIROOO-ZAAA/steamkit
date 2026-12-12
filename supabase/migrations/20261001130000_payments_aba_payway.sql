@@ -76,7 +76,7 @@ create or replace function public.streamkit_complete_aba_payment(
   p_verified_currency text,
   p_provider_paid_at timestamptz
 )
-returns jsonb
+returns void
 language plpgsql
 security definer
 set search_path = ''
@@ -96,7 +96,7 @@ begin
   end if;
 
   if v_payment.status in ('completed', 'successful') then
-    return jsonb_build_object('status', 'completed', 'donation_id', v_payment.donation_id);
+    return;
   end if;
 
   if v_payment.provider <> 'aba_payway' or v_payment.status not in ('pending', 'processing') then
@@ -143,11 +143,7 @@ begin
     v_payment.currency, v_payment.message, 'aba_payway', 'successful', v_payment.id
   ) returning id into v_tip_id;
 
-  return jsonb_build_object(
-    'status', 'completed',
-    'donation_id', v_donation_id,
-    'tip_id', v_tip_id
-  );
+  return;
 end
 $function$;
 

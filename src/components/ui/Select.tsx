@@ -37,7 +37,6 @@ export const Select: React.FC<SelectProps> = ({
   disabled,
   id,
   required,
-  ...props
 }) => {
   const generatedId = useId();
   const selectId = id || generatedId;
@@ -120,9 +119,9 @@ export const Select: React.FC<SelectProps> = ({
       opt.label.toLowerCase().includes(searchQuery.toLowerCase())
     );
     const initialIndex = value ? currentFilteredOptions.findIndex((o) => o.value === value) : -1;
-    // eslint-disable-next-line react-hooks/exhaustive-deps, react-hooks/set-state-in-effect
-    setFocusedIndex(initialIndex);
-  }, [isOpen, value, searchQuery]);
+    // Defer to avoid synchronous setState in effect
+    setTimeout(() => setFocusedIndex(initialIndex), 0);
+  }, [isOpen, value, searchQuery, options]);
 
   useEffect(() => {
     if (focusedIndex >= 0 && optionsRef.current) {
@@ -155,6 +154,7 @@ export const Select: React.FC<SelectProps> = ({
         role="combobox"
         aria-expanded={isOpen}
         aria-haspopup="listbox"
+        aria-controls={isOpen ? "select-options" : undefined}
         aria-label={label}
         aria-invalid={!!error}
         aria-required={required}
@@ -200,6 +200,7 @@ export const Select: React.FC<SelectProps> = ({
             )}
             <div
               ref={optionsRef}
+              id="select-options"
               className={styles.optionsList}
               role="listbox"
               aria-label="Options"

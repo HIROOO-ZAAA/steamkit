@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import {
@@ -272,13 +273,27 @@ describe("speechText", () => {
 });
 
 describe("highlightText", () => {
-  it("wraps a trailing currency amount in a coloured span", () => {
-    const out = highlightText("thanks for 10.00USD", "#ff0000");
-    assert.match(out, /<span style="color:#ff0000;font-weight:800">10\.00USD<\/span>/);
+  it("keeps donor markup as text and separates currency for React rendering", () => {
+    const input = '<img src=x onerror="marker()"> & thanks for 10.00USD';
+    const parts = highlightText(input);
+
+    assert.equal(parts.map((part) => part.text).join(""), input);
+    assert.deepEqual(
+      parts.filter((part) => part.highlighted).map((part) => part.text),
+      ["10.00USD"],
+    );
   });
 
-  it("leaves text with no amount alone", () => {
-    assert.equal(highlightText("thank you", "#ff0000"), "thank you");
+  it("marks dollar-prefixed amounts without creating HTML", () => {
+    assert.deepEqual(highlightText("thank you $1,234.50"), [
+      { text: "thank you ", highlighted: false },
+      { text: "$1,234.50", highlighted: true },
+    ]);
+  });
+
+  it("does not return HTML for the alert page to inject", () => {
+    const alertsPage = readFileSync("src/app/overlay/alerts/page.tsx", "utf8");
+    assert.doesNotMatch(alertsPage, /dangerouslySetInnerHTML/);
   });
 });
 

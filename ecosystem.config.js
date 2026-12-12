@@ -51,6 +51,19 @@
       interpreter: 'none',
       windows_hide: true,
       autorestart: true
+    },
+    {
+      // YouTube Live background sync worker
+      // Polls YouTube Live Streaming API for broadcast status and updates streams table
+      name: 'youtube-live-sync',
+      script: 'C:\\Program Files\\nodejs\\node.exe',
+      args: 'scripts/youtube-live-sync.mjs',
+      cwd: 'D:\\pong steam\\streamkit',
+      windows_hide: true,
+      autorestart: true,
+      env: {
+        NODE_ENV: 'production'
+      }
     }
   ]
 }

@@ -1,0 +1,73 @@
+.scrollArea {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.viewport {
+  flex: 1;
+  overflow: hidden;
+}
+
+.content {
+  width: 100%;
+  height: 100%;
+}
+
+.scrollbar {
+  position: absolute;
+  opacity: 0;
+  transition: opacity 200ms ease;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.scrollbar.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.scrollbar.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.scrollbar.horizontal {
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+
+.scrollbar.vertical {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+}
+
+.thumb {
+  position: absolute;
+  background: var(--border-default);
+  border-radius: 4px;
+  transition: background 200ms ease;
+}
+
+.thumb:hover {
+  background: var(--border-strong);
+}
+
+.thumb.horizontal {
+  height: 100%;
+  top: 0;
+}
+
+.thumb.vertical {
+  width: 100%;
+  left: 0;
+}
+
+.scrollArea:hover .scrollbar,
+.scrollArea:focus-within .scrollbar {
+  opacity: 1;
+}

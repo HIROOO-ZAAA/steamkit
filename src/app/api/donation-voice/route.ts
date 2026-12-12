@@ -1,6 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { allowPaymentRequest } from "@/lib/payments/rate-limit";
 import { hasAudioSignature } from "@/lib/voice/audio-validation";
+import { isDeclaredDonationVoiceBodyTooLarge } from "@/lib/voice/donation-voice-size";
 
 export const runtime = "nodejs";
 
@@ -59,6 +60,10 @@ function json(data: unknown, status = 200) {
  * route's output is never trusted on its own.
  */
 export async function POST(request: Request) {
+  if (isDeclaredDonationVoiceBodyTooLarge(request.headers.get("content-length"))) {
+    return json({ error: "Keep voice uploads under 2 MB." }, 413);
+  }
+
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) {
     return json({ error: "Upload service is not configured." }, 503);
   }
@@ -71,6 +76,12 @@ export async function POST(request: Request) {
 
   let form: FormData;
   try {
+    // Check file size BEFORE parsing form data
+    const rawBody = await request.clone().arrayBuffer();
+    const byteCount = rawBody.byteLength;
+    if (byteCount > MAX_BYTES) {
+      return json({ error: "Keep voice messages under 1.5 MB." }, 413);
+    }
     form = await request.formData();
   } catch {
     return json({ error: "Invalid upload." }, 400);
@@ -83,6 +94,7 @@ export async function POST(request: Request) {
   if (file.size === 0) {
     return json({ error: "That recording was empty." }, 400);
   }
+  // Re-check size from File object (redundant but safe)
   if (file.size > MAX_BYTES) {
     return json({ error: "Keep voice messages under 1.5 MB." }, 413);
   }

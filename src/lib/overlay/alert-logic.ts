@@ -208,11 +208,30 @@ export function speechText(template: string, tip: TemplateTip): string {
   return acknowledgement ? `${acknowledgement} ${message}` : message;
 }
 
-export function highlightText(text: string, highlightColor: string): string {
-  return text.replace(
-    /(\d[\d,\.]*\s*(?:USD|KHR|$|£|€)|[\$£€][\d,\.]+)/g,
-    `<span style="color:${highlightColor};font-weight:800">$1</span>`
-  );
+export type HighlightTextPart = {
+  text: string;
+  highlighted: boolean;
+};
+
+export function highlightText(text: string): HighlightTextPart[] {
+  const parts: HighlightTextPart[] = [];
+  const pattern = /(\d[\d,.]*\s*(?:USD|KHR|\$|£|€)|[$£€][\d,.]+)/g;
+  let cursor = 0;
+
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index ?? cursor;
+    if (start > cursor) {
+      parts.push({ text: text.slice(cursor, start), highlighted: false });
+    }
+    parts.push({ text: match[0], highlighted: true });
+    cursor = start + match[0].length;
+  }
+
+  if (cursor < text.length) {
+    parts.push({ text: text.slice(cursor), highlighted: false });
+  }
+
+  return parts;
 }
 
 /**

@@ -990,7 +990,7 @@ Scene collection `Untitled`; canvas 1920x1080; current program scene **Game**.
 The live alerts overlay is the browser source **`Browser 5`**:
 
 ```
-http://localhost:3000/overlay/alerts?token=ef6866a2-35f4-4f61-8e43-f5ccd006b0db
+http://localhost:3000/overlay/alerts?token=[REDACTED]
 ```
 
 `Browser 2` points at the **same URL** and lives in scenes `start stream` and

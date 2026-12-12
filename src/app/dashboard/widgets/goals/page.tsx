@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, Copy, Check, Pencil, Plus, Trash2, RotateCcw, Pause, Play } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
+import { buildSecureOverlayUrl } from '@/lib/overlay/secure-url'
 import PageHeader from '@/components/ui/PageHeader'
 import { Button } from '@/components/ui/Button'
 import styles from './goals.module.css'
@@ -103,8 +104,12 @@ export default function GoalsPage() {
         .eq('creator_id', user.id)
         .single()
       if (data?.token) {
-        const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'
-        setWidgetUrl(`${base}/overlay/goals?token=${data.token}`)
+        const url = buildSecureOverlayUrl(
+          window.location.origin,
+          '/overlay/goals',
+          data.token,
+        )
+        setWidgetUrl(url ?? '')
       }
     }
     void fetchToken()

@@ -1,4 +1,6 @@
+import { NextRequest } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { resolveAuthenticatedCreator } from "@/lib/mediashare/creator-auth";
 
 export const runtime = "nodejs";
 
@@ -8,6 +10,7 @@ function json(data: unknown, status = 200) {
 
 type AnnounceBody = {
   creatorId: string;
+  token?: string;
   title?: string;
   game?: string;
   url?: string;
@@ -70,31 +73,60 @@ async function sendDiscordWebhook(
   }
 }
 
-export async function POST(req: Request) {
+export async function POST(request: NextRequest) {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) {
     return json({ error: "Service not configured" }, 503);
   }
 
   let body: AnnounceBody;
   try {
-    body = (await req.json()) as AnnounceBody;
+    body = (await request.json()) as AnnounceBody;
   } catch {
     return json({ error: "Invalid JSON" }, 400);
   }
 
+  const creatorId = await resolveAuthenticatedCreator(request);
+  if (!creatorId) {
+    console.warn("[go-live] Unauthorized announce attempt: no authenticated session.");
+    return json({ error: "Unauthorized." }, 401);
+  }
+
   const {
-    creatorId,
+    creatorId: requestedCreatorId,
     title = "Live Stream",
     game = "Just Chatting",
     url,
     creatorName = "A streamer",
   } = body;
 
-  if (!creatorId) {
+  if (!requestedCreatorId) {
     return json({ error: "creatorId required" }, 400);
   }
 
+  if (requestedCreatorId !== creatorId) {
+    return json(
+      { error: "creatorId does not match authenticated identity." },
+      403,
+    );
+  }
+
   const supabase = createAdminClient();
+  const { data: allowed, error: rateLimitError } = await supabase.rpc(
+    "streamkit_allow_payment_request",
+    {
+      p_fingerprint: `go-live:${creatorId}`,
+      p_limit: 10,
+      p_window_seconds: 300,
+    },
+  );
+  if (rateLimitError) {
+    console.warn("[go-live] Rate-limit check failed.", rateLimitError.message);
+    return json({ error: "Unable to process request." }, 503);
+  }
+  if (!allowed) {
+    console.warn(`[go-live] Rate limit exceeded for creator ${creatorId}.`);
+    return json({ error: "Too many announcements. Try again later." }, 429);
+  }
 
   // Get active go-live endpoints for this creator
   const { data: endpoints, error: epError } = await supabase.rpc(

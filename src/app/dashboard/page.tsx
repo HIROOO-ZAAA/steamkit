@@ -757,6 +757,7 @@ export default async function DashboardPage() {
             <div className={styles.overlayList}>
               <ObsLinkRow label="Alert widget" path="/overlay/alerts" />
               <ObsLinkRow label="Donation dock" path="/overlay/feed" />
+              <ObsLinkRow label="Redeem Triggers" path="/overlay/redeem" />
             </div>
             <p className={styles.note}>
               If a link is unavailable, open{" "}

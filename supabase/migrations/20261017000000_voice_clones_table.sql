@@ -163,6 +163,9 @@ on conflict (id) do update
 --
 -- There is also no active_clone_id. The voice library has no "use this" control
 -- to store it in, so a creator without a clone id falls back to the stock voice.
+alter table public.alert_settings
+  add column if not exists tier_id uuid references public.alert_tiers(id) on delete cascade;
+
 drop function if exists public.streamkit_resolve_overlay(text);
 
 create function public.streamkit_resolve_overlay(p_token text)

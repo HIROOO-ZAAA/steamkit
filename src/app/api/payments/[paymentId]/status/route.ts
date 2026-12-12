@@ -9,6 +9,7 @@ import {
 import { checkAbaTransaction, loadAbaMerchantConfig } from "@/lib/payments/aba-payway";
 import { normalizeAbaProviderTransactionId } from "@/lib/payments/aba-apv";
 import { allowPaymentRequest } from "@/lib/payments/rate-limit";
+import { resolveSubscriberId } from "@/lib/payments/subscriber";
 
 export const runtime = "nodejs";
 
@@ -325,7 +326,11 @@ export async function GET(_request: NextRequest, { params }: PaymentContext) {
 
     // Award fan points on successful Bakong donation
     if (completedPayment.creator_id && completedPayment.donor_name) {
-      const subscriberId = await resolveSubscriberId(supabase, completedPayment.donor_name);
+      const subscriberId = await resolveSubscriberId(
+        supabase,
+        completedPayment.donor_name,
+        completedPayment.creator_id,
+      );
       if (subscriberId) {
         const amountKhr = completedPayment.currency === "KHR" ? completedPayment.amount : 0;
         const amountUsd = completedPayment.currency === "USD" ? completedPayment.amount : 0;
@@ -437,15 +442,3 @@ function parseAbaDate(value: string | null) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-async function resolveSubscriberId(
-  supabase: ReturnType<typeof createAdminClient>,
-  donorName: string,
-): Promise<string | null> {
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("id")
-    .or(`display_name.ilike.${donorName},username.ilike.${donorName}`)
-    .maybeSingle();
-
-  return profile?.id ?? null;
-}

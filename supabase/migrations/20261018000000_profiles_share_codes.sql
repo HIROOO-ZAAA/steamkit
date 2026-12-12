@@ -9,30 +9,52 @@
 create table if not exists public.profile_share_codes (
   id uuid primary key default gen_random_uuid(),
   code text not null unique,
-  creator_id uuid not null references auth.users(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
   sections text[] not null,
   payload jsonb not null,
   created_at timestamptz not null default timezone('utc'::text, now()),
   expires_at timestamptz not null default (timezone('utc'::text, now()) + interval '30 days')
 );
 
+-- Keep this migration compatible with the earlier creator_id table shape and
+-- with supabase_schema.sql, which is the bootstrap for a fresh database.
+do $migration$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profile_share_codes'
+      and column_name = 'creator_id'
+  ) and not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profile_share_codes'
+      and column_name = 'user_id'
+  ) then
+    alter table public.profile_share_codes rename column creator_id to user_id;
+  end if;
+end
+$migration$;
+
+alter table public.profile_share_codes
+  add column if not exists payload jsonb not null default '{}'::jsonb;
+alter table public.profile_share_codes
+  alter column expires_at set default (timezone('utc'::text, now()) + interval '30 days');
+
 create index if not exists profile_share_codes_code_idx
   on public.profile_share_codes (code);
 
 alter table public.profile_share_codes enable row level security;
 
-revoke all on table public.profile_share_codes from anon;
-revoke all on table public.profile_share_codes from authenticated;
-grant select, insert, delete on table public.profile_share_codes to authenticated;
+revoke all on table public.profile_share_codes from public, anon, authenticated;
 grant all on table public.profile_share_codes to service_role;
 
 drop policy if exists "Creators manage own share codes" on public.profile_share_codes;
+drop policy if exists "Users manage own share codes" on public.profile_share_codes;
 create policy "Creators manage own share codes"
   on public.profile_share_codes
   for all
   to authenticated
-  using (creator_id = auth.uid())
-  with check (creator_id = auth.uid());
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
 
 -- Sections a code may carry. Single source of truth for create + import.
 create or replace function public.streamkit_share_sections()
@@ -74,9 +96,21 @@ begin
 
   -- to_jsonb(row) minus identity columns keeps the snapshot stable as columns are added.
   if 'alerts' = any (v_sections) then
-    v_payload := v_payload || jsonb_build_object('alerts', coalesce(
-      (select jsonb_agg(to_jsonb(t) - 'id' - 'user_id' - 'created_at')
-       from public.alert_settings t where t.user_id = v_user), '[]'::jsonb));
+    v_payload := v_payload || jsonb_build_object('alerts', jsonb_build_object(
+      'settings', coalesce((
+        select jsonb_agg(
+          (to_jsonb(s) - 'id' - 'user_id' - 'created_at' - 'tier_id')
+          || jsonb_build_object('tier_name', t.name)
+        )
+        from public.alert_settings s
+        left join public.alert_tiers t on t.id = s.tier_id
+        where s.user_id = v_user
+      ), '[]'::jsonb),
+      'tiers', coalesce((
+        select jsonb_agg(to_jsonb(t) - 'id' - 'user_id' - 'created_at')
+        from public.alert_tiers t where t.user_id = v_user
+      ), '[]'::jsonb)
+    ));
   end if;
 
   if 'goals' = any (v_sections) then
@@ -103,18 +137,26 @@ begin
        from public.subathons b where b.user_id = v_user), '[]'::jsonb));
   end if;
 
-  if not exists (select 1 from jsonb_each(v_payload) where value <> '[]'::jsonb) then
+  if not exists (
+    select 1
+    from jsonb_each(v_payload) as section(key, value)
+    where (key = 'alerts' and (
+        coalesce(jsonb_array_length(value -> 'settings'), 0) > 0
+        or coalesce(jsonb_array_length(value -> 'tiers'), 0) > 0
+      ))
+      or (key <> 'alerts' and value <> '[]'::jsonb)
+  ) then
     raise exception 'Nothing to share yet — configure a section first';
   end if;
 
   for i in 1 .. 5 loop
-    v_seed := encode(gen_random_bytes(8), 'hex');
+    v_seed := encode(extensions.gen_random_bytes(8), 'hex');
     v_code := 'SK-'
       || upper(substr(v_seed, 1, 4)) || '-'
       || upper(substr(v_seed, 5, 4)) || '-'
       || upper(substr(v_seed, 9, 4));
 
-    insert into public.profile_share_codes (code, creator_id, sections, payload)
+    insert into public.profile_share_codes (code, user_id, sections, payload)
     values (v_code, v_user, v_sections, v_payload)
     on conflict (code) do nothing;
 
@@ -146,6 +188,8 @@ declare
   v_available text[];
   v_sections text[];
   v_payload jsonb;
+  v_alert_settings jsonb;
+  v_alert_tiers jsonb;
   v_applied text[] := '{}'::text[];
   v_count integer;
 begin
@@ -164,6 +208,16 @@ begin
     raise exception 'Share code is invalid or expired';
   end if;
 
+  -- Accept the earlier array-only alert snapshot while writing the current
+  -- tier-aware shape for all newly generated codes.
+  if jsonb_typeof(v_payload -> 'alerts') = 'array' then
+    v_alert_settings := v_payload -> 'alerts';
+    v_alert_tiers := '[]'::jsonb;
+  else
+    v_alert_settings := coalesce(v_payload #> '{alerts,settings}', '[]'::jsonb);
+    v_alert_tiers := coalesce(v_payload #> '{alerts,tiers}', '[]'::jsonb);
+  end if;
+
   select coalesce(array_agg(x order by x), '{}'::text[])
   into v_sections
   from unnest(coalesce(p_sections, '{}'::text[])) x
@@ -175,12 +229,39 @@ begin
   end if;
 
   if 'alerts' = any (v_sections) then
-    select coalesce(jsonb_array_length(v_payload -> 'alerts'), 0) into v_count;
+    select coalesce(jsonb_array_length(v_alert_settings), 0)
+      + coalesce(jsonb_array_length(v_alert_tiers), 0)
+    into v_count;
     if v_count > 0 then
       delete from public.alert_settings where user_id = v_user;
+      delete from public.alert_tiers where user_id = v_user;
+
+      insert into public.alert_tiers
+      select (jsonb_populate_record(
+        null::public.alert_tiers,
+        r.row_data || jsonb_build_object(
+          'id', gen_random_uuid(), 'user_id', v_user, 'created_at', now()
+        )
+      )).*
+      from jsonb_array_elements(v_alert_tiers) as r(row_data);
+
       insert into public.alert_settings
-      select (jsonb_populate_record(null::public.alert_settings, r)).*
-      from jsonb_array_elements(v_payload -> 'alerts') as r;
+      select (jsonb_populate_record(
+        null::public.alert_settings,
+        (r.row_data - 'tier_name') || jsonb_build_object(
+          'id', gen_random_uuid(),
+          'user_id', v_user,
+          'created_at', now(),
+          'tier_id', case
+            when nullif(r.row_data ->> 'tier_name', '') is null then null
+            else (
+              select t.id from public.alert_tiers t
+              where t.user_id = v_user and t.name = r.row_data ->> 'tier_name'
+            )
+          end
+        )
+      )).*
+      from jsonb_array_elements(v_alert_settings) as r(row_data);
       v_applied := array_append(v_applied, 'alerts');
     end if;
   end if;
@@ -190,8 +271,11 @@ begin
     if v_count > 0 then
       delete from public.donation_goals where user_id = v_user;
       insert into public.donation_goals
-      select (jsonb_populate_record(null::public.donation_goals, r)).*
-      from jsonb_array_elements(v_payload -> 'goals') as r;
+      select (jsonb_populate_record(
+        null::public.donation_goals,
+        r.row_data || jsonb_build_object('id', gen_random_uuid(), 'user_id', v_user, 'created_at', now())
+      )).*
+      from jsonb_array_elements(v_payload -> 'goals') as r(row_data);
       v_applied := array_append(v_applied, 'goals');
     end if;
   end if;
@@ -201,8 +285,11 @@ begin
     if v_count > 0 then
       delete from public.tip_settings where user_id = v_user;
       insert into public.tip_settings
-      select (jsonb_populate_record(null::public.tip_settings, r)).*
-      from jsonb_array_elements(v_payload -> 'tips') as r;
+      select (jsonb_populate_record(
+        null::public.tip_settings,
+        r.row_data || jsonb_build_object('id', gen_random_uuid(), 'user_id', v_user, 'created_at', now())
+      )).*
+      from jsonb_array_elements(v_payload -> 'tips') as r(row_data);
       v_applied := array_append(v_applied, 'tips');
     end if;
   end if;
@@ -212,8 +299,11 @@ begin
     if v_count > 0 then
       delete from public.spin_wheels where user_id = v_user;
       insert into public.spin_wheels
-      select (jsonb_populate_record(null::public.spin_wheels, r)).*
-      from jsonb_array_elements(v_payload -> 'spin') as r;
+      select (jsonb_populate_record(
+        null::public.spin_wheels,
+        r.row_data || jsonb_build_object('id', gen_random_uuid(), 'user_id', v_user, 'created_at', now())
+      )).*
+      from jsonb_array_elements(v_payload -> 'spin') as r(row_data);
       v_applied := array_append(v_applied, 'spin');
     end if;
   end if;
@@ -223,8 +313,11 @@ begin
     if v_count > 0 then
       delete from public.subathons where user_id = v_user;
       insert into public.subathons
-      select (jsonb_populate_record(null::public.subathons, r)).*
-      from jsonb_array_elements(v_payload -> 'subathon') as r;
+      select (jsonb_populate_record(
+        null::public.subathons,
+        r.row_data || jsonb_build_object('id', gen_random_uuid(), 'user_id', v_user, 'created_at', now())
+      )).*
+      from jsonb_array_elements(v_payload -> 'subathon') as r(row_data);
       v_applied := array_append(v_applied, 'subathon');
     end if;
   end if;

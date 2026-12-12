@@ -82,9 +82,9 @@ The checked-in Docker stack runs the Next.js app, Redis, a Supabase-to-Redis rea
 
 1. Copy `.env.example` to `.env.production` and fill in the server-side values.
 2. Run `docker compose up --build -d`.
-3. Check `http://localhost/health` and use `http://localhost/` as the public app URL.
+3. Check http://127.0.0.1/health locally. The Compose app port is private and Nginx binds to loopback by default.
 
-The default Nginx config serves HTTP so it works without a certificate. Put TLS in front of it with the deployment's edge proxy, or replace `nginx.conf` with a certificate-backed config before exposing it directly to the internet. Redis is internal to the Compose network and persists in the `redis_data` volume.
+The default Nginx config serves HTTP on loopback, so it is not a public URL. Put a TLS edge proxy or tunnel in front of loopback port 80 before making the app public. Do not publish the Next.js port directly. If a trusted proxy sits in front of Nginx, configure real-IP handling with only that proxy source range; the default config overwrites forwarded client headers with Nginx socket peer address. Dashboard-generated OBS URLs use HTTPS for public hosts; HTTP is retained only for loopback development. Redis is internal to the Compose network and persists in the redis_data volume.
 
 ## ⚙️ Database Setup (Supabase)
 

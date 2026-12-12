@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Copy, Medal, Trophy, RotateCcw, Play, Pencil, Trash2, ArrowLeft } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { buildSecureOverlayUrl } from "@/lib/overlay/secure-url";
 import { getLeaderboardSettings } from "@/lib/dashboard/leaderboard-settings-adapter";
 import { getNameEffectStyle, getIconEffectStyle, getIconAnimClass, getRankIcons, getVisibleRowCount, ICON_ANIM_CSS } from "@/lib/leaderboard-effects";
 import { getLeaderboardHistoryState } from "@/lib/leaderboard-history-state";
@@ -124,11 +125,12 @@ export default function LeaderboardPage() {
         .eq("creator_id", user.id)
         .single();
       if (data?.token) {
-        const base =
-          typeof window !== "undefined"
-            ? window.location.origin
-            : "http://localhost:3000";
-        setWidgetUrl(`${base}/overlay/leaderboard?token=${data.token}`);
+        const url = buildSecureOverlayUrl(
+          window.location.origin,
+          "/overlay/leaderboard",
+          data.token,
+        );
+        setWidgetUrl(url ?? "");
       }
       const s = getLeaderboardSettings(data ?? {});
       if (s && s.title) {

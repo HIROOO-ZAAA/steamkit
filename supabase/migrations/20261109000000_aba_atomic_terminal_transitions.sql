@@ -8,7 +8,7 @@ create or replace function public.streamkit_transition_aba_payment(
   p_failure_reason text default null,
   p_webhook_id uuid default null
 )
-returns jsonb
+returns void
 language plpgsql
 security definer
 set search_path = ''
@@ -62,10 +62,7 @@ begin
       where id = p_webhook_id;
     end if;
 
-    return jsonb_build_object(
-      'status', v_payment.status,
-      'transitioned', false
-    );
+    return;
   end if;
 
   -- Do not automatically change a different terminal/review state.
@@ -78,10 +75,7 @@ begin
       where id = p_webhook_id;
     end if;
 
-    return jsonb_build_object(
-      'status', v_payment.status,
-      'transitioned', false
-    );
+    return;
   end if;
 
   -- An approved-but-mismatched payment needs review. Do not fail its donation.
@@ -135,11 +129,7 @@ begin
     where id = p_webhook_id;
   end if;
 
-  return jsonb_build_object(
-    'status', p_target_status,
-    'transitioned', v_payment.status in ('pending', 'processing'),
-    'donation_id', v_payment.donation_id
-  );
+  return;
 end
 $function$;
 

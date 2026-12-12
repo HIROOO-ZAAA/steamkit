@@ -46,13 +46,15 @@ create trigger go_live_endpoints_updated_at
   before update on public.go_live_endpoints
   for each row execute function public.streamkit_set_go_live_updated_at();
 
--- RPC to get active go-live endpoints for a creator
-create or replace function public.streamkit_get_go_live_endpoints(p_creator_id uuid)
+-- RPC to get active go-live endpoints for a creator. The caller may only read
+-- its own endpoints; service-role callers may read for an explicit creator.
+drop function if exists public.streamkit_get_go_live_endpoints(uuid);
+
+create function public.streamkit_get_go_live_endpoints(p_creator_id uuid)
 returns table (
   id uuid,
   platform text,
   endpoint_id uuid,
-  endpoint_hash text,
   is_active boolean,
   message_template text,
   created_at timestamptz
@@ -65,13 +67,16 @@ as $function$
     gle.id,
     gle.platform,
     gle.endpoint_id,
-    gle.endpoint_hash,
     gle.is_active,
     gle.message_template,
     gle.created_at
   from public.go_live_endpoints gle
   where gle.creator_id = p_creator_id
     and gle.is_active = true
+    and (
+      p_creator_id = auth.uid()
+      or coalesce(auth.role(), '') = 'service_role'
+    )
   order by gle.platform, gle.created_at;
 $function$;
 

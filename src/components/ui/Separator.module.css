@@ -1,0 +1,37 @@
+.separator {
+  border: 0;
+  background: var(--border-default);
+  flex-shrink: 0;
+}
+
+.horizontal {
+  height: 1px;
+  width: 100%;
+}
+
+.vertical {
+  width: 1px;
+  height: 100%;
+}
+
+.withLabel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.flex1 {
+  flex: 1;
+}
+
+.label {
+  flex: none;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-family: "Rajdhani", sans-serif;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}

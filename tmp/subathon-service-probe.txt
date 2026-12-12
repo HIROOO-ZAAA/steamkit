@@ -1,0 +1,1 @@
+﻿{"target":"gjnzkcnwbbbjzmwpvhsw.supabase.co","ok":false,"status":null,"code":"42501","message":"permission denied for table subathons"}

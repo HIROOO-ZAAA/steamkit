@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import { Check, Copy, Medal, Trophy, RotateCcw, Play, Pencil, Trash2, ArrowLeft, Eye } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { buildSecureOverlayUrl } from "@/lib/overlay/secure-url";
 import { getLeaderboardWidgets } from "@/lib/dashboard/leaderboard-settings-adapter";
 import { widgetOverlayUrl } from "@/lib/overlay/widget-url";
 import { validateWidgetSettings } from "@/lib/overlay/widget-validation";
@@ -118,12 +119,14 @@ export default function WidgetOverlaysPage() {
         if (error || !credentials) throw error ?? new Error("Settings unavailable");
         if (cancelled) return;
 
-        const baseUrl = window.location.origin;
-        setWidgetUrl(
-          credentials.widget_token
-            ? `${baseUrl}/overlay/widget?token=${credentials.widget_token}`
-            : "",
-        );
+        const overlayUrl = credentials.widget_token
+          ? buildSecureOverlayUrl(
+              window.location.origin,
+              "/overlay/widget",
+              credentials.widget_token,
+            )
+          : null;
+        setWidgetUrl(overlayUrl ?? "");
 
         setWidgets(getLeaderboardWidgets(credentials) ?? []);
       } catch {

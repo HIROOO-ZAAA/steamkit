@@ -1,0 +1,19 @@
+Subathon live verification - Supabase Dashboard evidence
+Date: 2026-12-11
+
+Dashboard project:
+- Project: streamkit
+- Ref: gjnzkcnwbbbjzmwpvhsw
+- Branch: main (PRODUCTION)
+- Region: ap-southeast-1 (Singapore)
+- Project Overview last migration: aba_completion_guard
+
+SQL Editor:
+- Signed-in SQL Editor private-query search: subathon
+- Result: 0 results found / No queries found
+- No visible execution record for 20261210000004_subathon_authoritative_timer.sql
+
+Live API evidence on the same ref:
+- Phase 11 RPCs: PGRST202/404 (streamkit_ensure_subathon and related RPCs missing)
+- public.subathons: 42501 permission denied / REST 403
+- Authenticated disposable-session setup and cleanup passed; CRUD/RLS/OBS/expiry/tip-trigger checks remain blocked.

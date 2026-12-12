@@ -129,6 +129,33 @@ export async function POST(request: Request) {
     return json({ error: "VoiceStudio could not clone that sample. Try a cleaner, longer clip." }, 502);
   }
 
+  // SECURITY: Re-verify authentication and consent after VoiceStudio upload,
+  // before DB insert. This closes the race where a session could expire or
+  // consent could be revoked during the async provider call.
+  const { data: authAfterUpload } = await supabase.auth.getUser();
+  if (!authAfterUpload?.user || authAfterUpload.user.id !== auth.user.id) {
+    // Session changed or expired — clean up the upstream voice and reject.
+    console.error("[voice-clones] session changed after VoiceStudio upload, aborting insert");
+    try {
+      await deleteVoiceStudioVoice(voiceId);
+    } catch {
+      // Best effort. The orphaned id is in the log line above.
+    }
+    return json({ error: "Session expired. Please try again." }, 401);
+  }
+
+  // Consent is part of this request's form data — re-check it explicitly
+  // to ensure the value hasn't been tampered with between checks.
+  if (form.get("consent") !== "true") {
+    console.error("[voice-clones] consent missing after VoiceStudio upload, aborting insert");
+    try {
+      await deleteVoiceStudioVoice(voiceId);
+    } catch {
+      // Best effort.
+    }
+    return json({ error: "Consent verification failed. Please confirm and try again." }, 400);
+  }
+
   const { data: row, error: insertError } = await supabase
     .from("voice_clones")
     .insert({

@@ -34,6 +34,20 @@ CREATE TABLE IF NOT EXISTS public.fan_points (
 CREATE INDEX IF NOT EXISTS idx_fan_points_creator ON public.fan_points(creator_id);
 CREATE INDEX IF NOT EXISTS idx_fan_points_subscriber ON public.fan_points(subscriber_id);
 
+-- One award per payment. This makes the service-role award RPC idempotent when
+-- an ABA webhook or status poll is retried.
+CREATE TABLE IF NOT EXISTS public.fan_point_awards (
+    payment_id uuid PRIMARY KEY,
+    creator_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    subscriber_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    points integer NOT NULL CHECK (points > 0),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.fan_point_awards ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.fan_point_awards FROM anon, authenticated;
+GRANT ALL ON TABLE public.fan_point_awards TO service_role;
+
 -- ============================================================
 -- 2. REDEEMS TABLE (creator-defined redeemable actions)
 -- ============================================================
@@ -171,6 +185,18 @@ BEGIN
     END IF;
 
     IF v_points <= 0 THEN
+        RETURN 0;
+    END IF;
+
+    IF p_payment_id IS NULL THEN
+        RAISE EXCEPTION 'payment id required';
+    END IF;
+
+    INSERT INTO public.fan_point_awards (payment_id, creator_id, subscriber_id, points)
+    VALUES (p_payment_id, p_creator_id, p_subscriber_id, v_points)
+    ON CONFLICT (payment_id) DO NOTHING;
+
+    IF NOT FOUND THEN
         RETURN 0;
     END IF;
 
