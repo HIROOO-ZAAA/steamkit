@@ -15,11 +15,18 @@ returns text
 language plpgsql
 security definer
 set search_path = ''
-as $function$
+as $$
 declare
   v_new_token text;
   v_old_token text;
+  v_creator_uid uuid;
 begin
+  -- Enforce that only the creator may rotate their own token
+  select auth.uid() into v_creator_uid;
+  if v_creator_id is distinct from v_creator_uid then
+    raise exception 'Forbidden: may only rotate your own overlay token using streamkit_rotate_overlay_token';
+  end if;
+
   -- Generate a new token
   v_new_token := gen_random_uuid()::text;
 
@@ -33,7 +40,7 @@ begin
   -- Return the new token
   return v_new_token;
 end
-$function$;
+$$;
 
 revoke all on function public.streamkit_rotate_overlay_token(uuid) from public;
 grant execute on function public.streamkit_rotate_overlay_token(uuid) to authenticated;

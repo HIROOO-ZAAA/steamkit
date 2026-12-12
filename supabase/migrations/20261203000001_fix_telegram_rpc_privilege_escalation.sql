@@ -6,7 +6,14 @@
 -- 1. Create dedicated role for Telegram bridge service
 -- ============================================================
 -- This role will be granted to the local listener service user only
-create role if not exists telegram_bridge;
+-- PostgreSQL does not support CREATE ROLE IF NOT EXISTS; use DO block instead
+do $$
+begin
+  if not exists (select 1 from pg_roles where rolname = 'telegram_bridge') then
+    create role telegram_bridge;
+  end if;
+end
+$$;
 
 -- ============================================================
 -- 2. Revoke broad grant from authenticated
@@ -72,7 +79,7 @@ begin
       (select string_agg(format('%I = (%s).*', key, key), ', ')
        from jsonb_each_text(p_payload) as kv(key, value)))
     into v_result
-    using p_record_id, p_payload;
+    using p_record_id;
   elsif p_action = 'delete' then
     execute format('delete from public.%I where id = $1', p_table_name)
     using p_record_id;
